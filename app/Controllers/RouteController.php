@@ -44,7 +44,7 @@ final class RouteController extends Controller
         if ($employeeId === null) {
             return $this->failure('Authentication is required.', 401, 'unauthorized');
         }
-
+        
         try {
             $data = (new RouteModel(Database::fromEnvironment()))->customers($employeeId, $routeId);
         } catch (InvalidArgumentException $exception) {

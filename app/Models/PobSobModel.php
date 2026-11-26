@@ -360,10 +360,16 @@ final class PobSobModel extends Model
             }
             $items = $this->fetchAll(<<<'SQL'
                 SELECT d.ITEM_ID AS PRODUCT_ID, i.DESCR AS PRODUCT_NAME,
-                       d.RATE, d.QTY AS QUANTITY, d.FREE_QTY AS FREE_QUANTITY,
-                       d.POBAMT AS AMOUNT
+                       pg.CATEGORY_NAME, d.RATE, d.QTY AS QUANTITY,
+                       d.FREE_QTY AS FREE_QUANTITY, d.POBAMT AS AMOUNT
                 FROM SFM_CUST_POB_ORDERDET d
                 INNER JOIN SFM_ITEM_MASTER i ON i.ID = d.ITEM_ID
+                LEFT JOIN (
+                    SELECT m.ITEM_ID, MIN(g.GRP_DESC) AS CATEGORY_NAME
+                    FROM SFM_ITEM_GROUP_MAP m
+                    INNER JOIN SFM_ITEM_GROUPS g ON g.GRP_ID = m.GRP_ID
+                    GROUP BY m.ITEM_ID
+                ) pg ON pg.ITEM_ID = d.ITEM_ID
                 WHERE d.ORDER_ID = :order_id
                 ORDER BY i.DESCR
                 SQL, ['order_id' => $orderId]);
@@ -420,10 +426,16 @@ final class PobSobModel extends Model
             $freeQuantity = $source === 'CP' ? 'd.FREE_QTY' : '0';
             $items = $this->fetchAll(<<<SQL
                 SELECT d.ITEM_ID AS PRODUCT_ID, i.DESCR AS PRODUCT_NAME,
-                       d.RATE, d.QTY AS QUANTITY, $freeQuantity AS FREE_QUANTITY,
-                       d.POBAMT AS AMOUNT
+                       pg.CATEGORY_NAME, d.RATE, d.QTY AS QUANTITY,
+                       $freeQuantity AS FREE_QUANTITY, d.POBAMT AS AMOUNT
                 FROM $itemTable d
                 INNER JOIN SFM_ITEM_MASTER i ON i.ID = d.ITEM_ID
+                LEFT JOIN (
+                    SELECT m.ITEM_ID, MIN(g.GRP_DESC) AS CATEGORY_NAME
+                    FROM SFM_ITEM_GROUP_MAP m
+                    INNER JOIN SFM_ITEM_GROUPS g ON g.GRP_ID = m.GRP_ID
+                    GROUP BY m.ITEM_ID
+                ) pg ON pg.ITEM_ID = d.ITEM_ID
                 WHERE d.DAYPLAN_ID = :plan_id
                   AND d.EMP_ID = :employee_id
                   AND d.CUST_ID = :customer_id
@@ -461,6 +473,7 @@ final class PobSobModel extends Model
             'items' => array_map(static fn (array $item): array => [
                 'product_id' => (int) $item['PRODUCT_ID'],
                 'product' => (string) $item['PRODUCT_NAME'],
+                'category' => (string) ($item['CATEGORY_NAME'] ?? ''),
                 'rate' => (float) $item['RATE'],
                 'quantity' => (float) $item['QUANTITY'],
                 'free_quantity' => (float) $item['FREE_QUANTITY'],

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Controllers\AuthController;
+use App\Controllers\AspCampaignController;
 use App\Controllers\DatabaseHealthController;
 use App\Controllers\DayPlanController;
 use App\Controllers\DashboardController;
@@ -29,12 +30,17 @@ if (filter_var(getenv('APP_HEALTH_DB_ENABLED') ?: 'false', FILTER_VALIDATE_BOOL)
 $router->post('/api/v1/auth/login', [AuthController::class, 'login']);
 $router->post('/api/v1/auth/logout', [AuthController::class, 'logout'], [new AuthenticationMiddleware()]);
 $router->get('/api/v1/auth/me', [AuthController::class, 'me'], [new AuthenticationMiddleware()]);
+
 $businessMiddleware = [new AuthenticationMiddleware(), new EmployeeAccessMiddleware()];
+
 $router->get('/api/v1/dashboard', [DashboardController::class, 'index'], $businessMiddleware);
 $router->get('/api/v1/expenses', [ExpensesController::class, 'index'], $businessMiddleware);
 $router->get('/api/v1/reports/monthly', [ReportsController::class, 'monthly'], $businessMiddleware);
 $router->get('/api/v1/reports/daily', [ReportsController::class, 'daily'], $businessMiddleware);
 $router->get('/api/v1/pob-sob', [PobSobController::class, 'index'], $businessMiddleware);
+$router->get('/api/v1/asp-campaign', [AspCampaignController::class, 'index'], $businessMiddleware);
+$router->get('/api/v1/asp-campaign/options', [AspCampaignController::class, 'options'], $businessMiddleware);
+$router->post('/api/v1/asp-campaign/orders', [AspCampaignController::class, 'save'], $businessMiddleware);
 $router->get('/api/v1/pob-sob/options', [PobSobController::class, 'options'], $businessMiddleware);
 $router->get('/api/v1/pob-sob/orders/{orderId}', [PobSobController::class, 'order'], $businessMiddleware);
 $router->post('/api/v1/pob-sob/orders', [PobSobController::class, 'save'], $businessMiddleware);
@@ -51,6 +57,7 @@ $router->post('/api/v1/non-field-activities', [NonFieldActivityController::class
 $router->get('/api/v1/day-plans/{planId}/activities', [DayPlanController::class, 'customerActivity'], $businessMiddleware);
 $router->get('/api/v1/day-plans/options', [DayPlanController::class, 'options'], $businessMiddleware);
 $router->get('/api/v1/day-plans/{planId}/routes/{routeId}/customers', [DayPlanController::class, 'routeCustomers'], $businessMiddleware);
+$router->get('/api/v1/day-plans/{planId}/unlisted-customers', [DayPlanController::class, 'unlistedCustomers'], $businessMiddleware);
 $router->delete('/api/v1/day-plans/{planId}/customers/{customerId}', [DayPlanController::class, 'deleteListedCustomer'], $businessMiddleware);
 $router->get('/api/v1/day-plans', [DayPlanController::class, 'index'], $businessMiddleware);
 $router->post('/api/v1/day-plans/draft', [DayPlanController::class, 'saveDraft'], $businessMiddleware);

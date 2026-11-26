@@ -79,6 +79,29 @@ final class DayPlanController extends Controller
         return $this->success($data, 'Day-plan route customers returned.');
     }
 
+    public function unlistedCustomers(Request $request): Response
+    {
+        $employeeId = $this->employeeId($request);
+        $planId = $this->routeId($request, 'planId');
+        if ($planId === null) {
+            return $this->failure('day_plan_id must be a positive integer.', 422, 'validation_failed');
+        }
+
+        try {
+            $data = (new DayPlanModel(Database::fromEnvironment()))
+                ->unlistedCustomersForPlan($employeeId, $planId);
+        } catch (InvalidArgumentException $exception) {
+            return $this->failure($exception->getMessage(), 422, 'validation_failed');
+        } catch (Throwable $exception) {
+            error_log('[SDL PSR API] Unlisted-customer lookup failed: ' . get_class($exception));
+            return $this->failure('Unlisted customers are temporarily unavailable.', 503, 'unlisted_customers_unavailable');
+        }
+        if ($data === null) {
+            return $this->failure('The day plan was not found.', 404, 'day_plan_not_found');
+        }
+        return $this->success($data, 'Unlisted customers returned.');
+    }
+
     public function deleteListedCustomer(Request $request): Response
     {
         $employeeId = $this->employeeId($request);
@@ -107,6 +130,8 @@ final class DayPlanController extends Controller
         $customerId = $this->optionalId($query['customer_id'] ?? null);
         $unlistedCustomerId = $this->optionalId($query['unlisted_customer_id'] ?? null);
         $activity = $query['activity'] ?? null;
+        $orderType = isset($query['order_type']) ? (string) $query['order_type'] : null;
+
         if ($planId === null || !is_string($activity) ||
             (($query['customer_id'] ?? null) !== null && $customerId === null) ||
             (($query['unlisted_customer_id'] ?? null) !== null && $unlistedCustomerId === null) ||
@@ -120,7 +145,8 @@ final class DayPlanController extends Controller
                 $planId,
                 $customerId,
                 $unlistedCustomerId,
-                $activity
+                $activity,
+                $orderType
             );
         } catch (InvalidArgumentException $exception) {
             return $this->failure($exception->getMessage(), 422, 'validation_failed');
@@ -154,7 +180,7 @@ final class DayPlanController extends Controller
         $employeeId = $this->employeeId($request);
         try {
             $data = (new DayPlanModel(Database::fromEnvironment()))
-                ->saveOpenRequest($employeeId, $request->body());
+                ->saveOpenRequest($employeeId, $this->loginId($request), $request->body());
         } catch (InvalidArgumentException $exception) {
             return $this->failure($exception->getMessage(), 422, 'validation_failed');
         } catch (Throwable $exception) {
@@ -173,7 +199,8 @@ final class DayPlanController extends Controller
         } catch (InvalidArgumentException $exception) {
             return $this->failure($exception->getMessage(), 422, 'validation_failed');
         } catch (Throwable $exception) {
-            error_log('[SDL PSR API] Day-plan customer save failed: ' . get_class($exception));
+            error_log('[SDL PSR API] Day-plan customer save failed: ' .
+                get_class($exception) . ': ' . $exception->getMessage());
             return $this->failure('The selected customers could not be saved.', 503, 'day_plan_customer_save_failed');
         }
         return $this->success($data, 'Customers added to the day plan.');

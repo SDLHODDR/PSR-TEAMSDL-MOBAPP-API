@@ -83,6 +83,17 @@ final class DayPlanModel extends Model
             WHERE EMP_ID = :employee_id
             ORDER BY CUST_NAME
             SQL, ['employee_id' => $employeeId]);
+        $previousCustomers = $this->fetchAll(<<<'SQL'
+            SELECT CUST_NAME, CUST_TYPE, QUALIFICATION, PHONE, ADDRESS
+            FROM (
+                SELECT CUST_NAME, CUST_TYPE, QUALIFICATION, PHONE, ADDRESS,
+                       ROW_NUMBER() OVER (PARTITION BY CUST_NAME ORDER BY ID DESC) AS RN
+                FROM SFM_DAY_PLANS_UNLISTED
+                WHERE EMP_ID = :employee_id
+            )
+            WHERE RN = 1
+            ORDER BY CUST_NAME
+            SQL, ['employee_id' => $employeeId]);
 
         return [
             'start_towns' => array_map(static fn (array $row): array => [
@@ -94,8 +105,16 @@ final class DayPlanModel extends Model
                 'id' => (int) $row['CTYP_ID'],
                 'name' => (string) $row['CTYP_DESC'],
             ], $types),
+            'work_with' => $this->detailingWorkWithEmployees($employeeId),
             'qualifications' => array_map(static fn (array $row): string => (string) $row['QUA_DESC'], $qualifications),
             'previous_unlisted_names' => array_map(static fn (array $row): string => (string) $row['CUST_NAME'], $previousNames),
+            'previous_unlisted_customers' => array_map(static fn (array $row): array => [
+                'name' => (string) $row['CUST_NAME'],
+                'customer_type_id' => (int) $row['CUST_TYPE'],
+                'qualification' => (string) ($row['QUALIFICATION'] ?? ''),
+                'phone' => (string) ($row['PHONE'] ?? ''),
+                'place' => (string) ($row['ADDRESS'] ?? ''),
+            ], $previousCustomers),
         ];
     }
 
@@ -156,6 +175,18 @@ final class DayPlanModel extends Model
                     : (int) $row['CUSTOMER_TYPE_ID'],
                 'selected' => (int) $row['SELECTED'] === 1,
             ], $rows),
+        ];
+    }
+
+    public function unlistedCustomersForPlan(int $employeeId, int $planId): ?array
+    {
+        $plan = $this->findOwnedPlan($employeeId, $planId);
+        if ($plan === null) {
+            return null;
+        }
+        return [
+            'day_plan_id' => $planId,
+            'customers' => $this->unlistedCustomers($planId),
         ];
     }
 
@@ -248,7 +279,7 @@ final class DayPlanModel extends Model
         });
     }
 
-    public function saveOpenRequest(int $employeeId, array $input): array
+    public function saveOpenRequest(int $employeeId, string $loginId, array $input): array
     {
         $date = $this->date((string) ($input['date'] ?? ''));
         $remarks = trim((string) ($input['remarks'] ?? ''));
@@ -262,33 +293,87 @@ final class DayPlanModel extends Model
             throw new InvalidArgumentException('A delayed-reporting request must be for a previous date.');
         }
 
-        $existing = $this->fetchOne(<<<'SQL'
-            SELECT ID, STATUS
-            FROM SFM_DAY_PLANS_OPEN
-            WHERE EMP_ID = :employee_id
-              AND TRUNC(DAY_DATE) = TO_DATE(:day_date, 'YYYY-MM-DD')
-            ORDER BY ID DESC
-            FETCH FIRST 1 ROW ONLY
-            SQL, ['employee_id' => $employeeId, 'day_date' => $date]);
-        if ($existing !== null && in_array((string) $existing['STATUS'], ['A', 'T'], true)) {
-            throw new InvalidArgumentException('A delayed-reporting request already exists for this date.');
-        }
+        return $this->transaction(function () use ($employeeId, $loginId, $date, $remarks): array {
+            $existing = $this->fetchOne(<<<'SQL'
+                SELECT ID, STATUS
+                FROM (
+                    SELECT ID, STATUS
+                    FROM SFM_DAY_PLANS_OPEN
+                    WHERE EMP_ID = :employee_id
+                      AND TRUNC(DAY_DATE) = TO_DATE(:day_date, 'YYYY-MM-DD')
+                    ORDER BY ID DESC
+                )
+                WHERE ROWNUM = 1
+                SQL, ['employee_id' => $employeeId, 'day_date' => $date]);
+            if ($existing !== null && in_array((string) $existing['STATUS'], ['A', 'T'], true)) {
+                throw new InvalidArgumentException('A delayed-reporting request already exists for this date.');
+            }
 
-        $this->execute(<<<'SQL'
-            INSERT INTO SFM_DAY_PLANS_OPEN(
-                ID, EMP_ID, DAY_DATE, REMARK, STATUS, DP_FILL_STATUS,
-                TASK_ID, AUTH_BY, AUTH_ON, AUTH_REMARK, CHG_ON, CHG_BY
-            ) VALUES (
-                NULL, :employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'),
-                :remarks, 'T', NULL, NULL, NULL, NULL, NULL, SYSDATE, :employee_id
-            )
-            SQL, [
-                'employee_id' => $employeeId,
-                'day_date' => $date,
-                'remarks' => $remarks,
-            ]);
+            $manager = $this->fetchOne(<<<'SQL'
+                SELECT MANAGER_ID
+                FROM (
+                    SELECT MANAGER_ID
+                    FROM SFM_EMP_MGR
+                    WHERE EMP_ID = :employee_id
+                      AND TRUNC(SYSDATE) BETWEEN TRUNC(EFFEC_FROM)
+                          AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
+                    ORDER BY EFFEC_FROM DESC
+                )
+                WHERE ROWNUM = 1
+                SQL, ['employee_id' => $employeeId]);
+            if ($manager === null || empty($manager['MANAGER_ID'])) {
+                throw new InvalidArgumentException('No active manager is configured for this employee.');
+            }
 
-        return ['date' => $date, 'status' => 'submitted'];
+            $employee = $this->fetchOne(<<<'SQL'
+                SELECT TRIM(FNAME || ' ' || LNAME) AS EMP_NAME
+                FROM SFM_EMPLOYEE_INFO
+                WHERE ID = :employee_id
+                  AND STATUS = 'A'
+                SQL, ['employee_id' => $employeeId]);
+            if ($employee === null || trim((string) $employee['EMP_NAME']) === '') {
+                throw new \RuntimeException('The employee name could not be loaded for the authorization task.');
+            }
+
+            $requestId = $this->executeReturning(<<<'SQL'
+                INSERT INTO SFM_DAY_PLANS_OPEN (
+                    ID, EMP_ID, DAY_DATE, REMARK, STATUS, DP_FILL_STATUS,
+                    TASK_ID, AUTH_BY, AUTH_ON, AUTH_REMARK, CHG_ON, CHG_BY
+                ) VALUES (
+                    NULL, :employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'),
+                    :remarks, 'T', NULL, NULL, NULL, NULL, NULL, SYSDATE, :login_id
+                )
+                RETURNING ID INTO :return_id
+                SQL, [
+                    'employee_id' => $employeeId,
+                    'day_date' => $date,
+                    'remarks' => $remarks,
+                    'login_id' => $loginId,
+                ], ':return_id');
+
+            $taskId = $this->executeReturning(<<<'SQL'
+                INSERT INTO SFM_USER_TASKS (
+                    ID, TASK_DATE, EXPIRY_DATE, TASK_GROUP, TRAN_ID, TRAN_DESC,
+                    EMP_ID, EMP_ID_FOR, STATUS, AUTH_ON, AUTH_BY, REMARKS
+                ) VALUES (
+                    NULL, SYSDATE, SYSDATE + 2, 'DpOpenAuth', :request_id,
+                    :description, :employee_id, :manager_id, 'O', NULL, NULL, NULL
+                )
+                RETURNING ID INTO :return_id
+                SQL, [
+                    'request_id' => $requestId,
+                    'description' => 'Delayed Reporting Authorisation for ' . trim((string) $employee['EMP_NAME']),
+                    'employee_id' => $employeeId,
+                    'manager_id' => (int) $manager['MANAGER_ID'],
+                ], ':return_id');
+
+            return [
+                'date' => $date,
+                'status' => 'submitted',
+                'request_id' => (int) $requestId,
+                'task_id' => (int) $taskId,
+            ];
+        });
     }
 
     public function addListedCustomers(int $employeeId, string $loginId, array $input): array
@@ -339,19 +424,6 @@ final class DayPlanModel extends Model
                 throw new InvalidArgumentException('The day plan was not found.');
             }
             $this->assertEditable($lockedPlan);
-            $existingVisits = $this->fetchAll(<<<'SQL'
-                SELECT CUST_ID
-                FROM SFM_DAY_PLANS_DETAILS
-                WHERE DAYPLAN_ID = :plan_id AND ROUTE_ID = :route_id
-                SQL, ['plan_id' => $planId, 'route_id' => (int) $route['ROUTE_SEQ']]);
-            $selectedIds = array_fill_keys($customerIds, true);
-            foreach ($existingVisits as $visit) {
-                $existingCustomerId = (int) $visit['CUST_ID'];
-                if (!isset($selectedIds[$existingCustomerId])) {
-                    $this->deleteListedCustomer($planId, $existingCustomerId);
-                }
-            }
-
             foreach ($customerIds as $customerId) {
                 $listed = $this->fetchOne(<<<'SQL'
                     SELECT CUST_ID
@@ -519,7 +591,8 @@ final class DayPlanModel extends Model
         int $planId,
         ?int $customerId,
         ?int $unlistedCustomerId,
-        string $activity
+        string $activity,
+        ?string $orderType = null
     ): ?array {
         $activity = $this->activityType($activity, $unlistedCustomerId !== null);
         $plan = $this->findOwnedPlan($employeeId, $planId);
@@ -527,6 +600,15 @@ final class DayPlanModel extends Model
             return null;
         }
         $subject = $this->findActivitySubject($planId, $customerId, $unlistedCustomerId);
+        // Legacy listed-customer forms render before a day-plan detail row is
+        // created. Do not block Detailing or Input on that row being present.
+        if ($subject === null && $customerId !== null) {
+            $subject = $activity === 'availability'
+                ? $this->availabilityCustomerSubject($employeeId, $plan, $customerId, $orderType)
+                : (in_array($activity, ['detailing', 'sample', 'pob'], true)
+                    ? $this->detailingCustomerSubject($customerId, $orderType)
+                    : null);
+        }
         if ($subject === null) {
             return null;
         }
@@ -566,6 +648,15 @@ final class DayPlanModel extends Model
             'order_type' => (string) ($subject['OB_TYPE'] ?? ''),
             'remarks' => $remarks,
             'order_to' => $orderTo,
+            'work_with' => $activity === 'detailing'
+                ? $this->detailingWorkWithEmployees($employeeId)
+                : [],
+            'selected_work_with' => $activity === 'detailing'
+                ? $this->detailingSelectedWorkWith($planId, (int) $subject['subject_id'])
+                : [],
+            'order_to_options' => $activity === 'pob' && !$subject['is_unlisted']
+                ? $this->pobOrderToOptions($employeeId, $plan, (int) $subject['subject_id'])
+                : [],
             'catalogue' => $this->activityCatalogue(
                 $activity,
                 $employeeId,
@@ -578,6 +669,7 @@ final class DayPlanModel extends Model
                     'quantity' => isset($row['QTY']) ? (float) $row['QTY'] : 0,
                     'free_quantity' => isset($row['FREE_QTY']) ? (float) $row['FREE_QTY'] : 0,
                     'rate' => isset($row['RATE']) ? (float) $row['RATE'] : null,
+                    'balance' => isset($row['BALANCE']) ? (float) $row['BALANCE'] : null,
                     'selected' => true,
                 ];
             }, $rows),
@@ -618,12 +710,76 @@ final class DayPlanModel extends Model
             }
             $this->assertEditable($plan);
             $subject = $this->findActivitySubject($planId, $customerId, $unlistedCustomerId);
+            if ($subject === null && $customerId !== null) {
+                $subject = $activity === 'availability'
+                    ? $this->availabilityCustomerSubject(
+                        $employeeId,
+                        $plan,
+                        $customerId,
+                        (string) ($input['order_type'] ?? 'P')
+                    )
+                    : (in_array($activity, ['detailing', 'sample', 'pob'], true)
+                        ? $this->detailingCustomerSubject(
+                            $customerId,
+                            (string) ($input['order_type'] ?? 'P')
+                        )
+                        : null);
+            }
             if ($subject === null) {
                 throw new InvalidArgumentException('The selected customer is not part of this day plan.');
+            }
+            if ($subject['is_unlisted'] === false && $customerId !== null &&
+                $this->findActivitySubject($planId, $customerId, null) === null) {
+                $this->ensureListedCustomerDetail(
+                    $employeeId,
+                    $loginId,
+                    $plan,
+                    $planId,
+                    $customerId,
+                    $this->requiredId($input['route_id'] ?? null, 'route_id')
+                );
             }
             $activity = $this->activityType($activity, $subject['is_unlisted']);
             if ($activity === 'availability' && (int) $subject['CUSTOMER_TYPE_ID'] !== 2) {
                 throw new InvalidArgumentException('Availability is only available for the supported customer type.');
+            }
+            if ($activity === 'detailing' && !$subject['is_unlisted']) {
+                $workWithInput = $input['work_with_ids'] ?? $input['jt_emp_ids'] ?? [];
+                if (!is_array($workWithInput)) {
+                    throw new InvalidArgumentException('work_with_ids must be an array.');
+                }
+                $workWithIds = [];
+                foreach ($workWithInput as $value) {
+                    $workWithId = $this->positiveId($value);
+                    if ($workWithId !== null) {
+                        $workWithIds[] = $workWithId;
+                    }
+                }
+                $this->execute(
+                    'DELETE FROM SFM_DAY_PLANS_JTEMP WHERE DAYPLAN_ID = :plan_id AND CUST_ID = :customer_id',
+                    [
+                        'plan_id' => $planId,
+                        'customer_id' => (int) $subject['subject_id'],
+                    ]
+                );
+                foreach (array_values(array_unique($workWithIds)) as $workWithId) {
+                    $this->execute(<<<'SQL'
+                        INSERT INTO SFM_DAY_PLANS_JTEMP (
+                            ID, DAYPLAN_ID, EMP_ID, DAY_DATE, CUST_ID, JT_EMP_ID
+                        ) VALUES (
+                            NULL, :plan_id, :employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'),
+                            :customer_id, :work_with_id
+                        )
+                        SQL,
+                        [
+                            'plan_id' => $planId,
+                            'employee_id' => $employeeId,
+                            'day_date' => (string) $plan['DAY_DATE_TEXT'],
+                            'customer_id' => (int) $subject['subject_id'],
+                            'work_with_id' => $workWithId,
+                        ]
+                    );
+                }
             }
             $table = $this->activityTable($activity, $subject['is_unlisted'], (string) $subject['OB_TYPE']);
             $idColumn = $subject['is_unlisted'] ? 'UNLS_ID' : 'CUST_ID';
@@ -917,6 +1073,241 @@ final class DayPlanModel extends Model
         return $forUpdate ? 'FOR UPDATE' : '';
     }
 
+    private function detailingCustomerSubject(int $customerId, ?string $orderType = null): ?array
+    {
+        $customer = $this->fetchOne(
+            'SELECT ID FROM SFM_CUSTOMER_INFO WHERE ID = :customer_id',
+            ['customer_id' => $customerId]
+        );
+        if ($customer === null) {
+            return null;
+        }
+        return [
+            'subject_id' => $customerId,
+            'CUSTOMER_TYPE_ID' => 0,
+            'OB_TYPE' => strtoupper(trim((string) ($orderType ?? 'P'))) === 'S' ? 'S' : 'P',
+            'is_unlisted' => false,
+        ];
+    }
+
+    private function availabilityCustomerSubject(
+        int $employeeId,
+        array $plan,
+        int $customerId,
+        ?string $orderType = null
+    ): ?array {
+        $row = $this->fetchOne(<<<'SQL'
+            SELECT c.ID AS SUBJECT_ID,
+                   get_custid_custtypeid(
+                       c.ID,
+                       get_empid_hqid(:employee_id, TO_DATE(:day_date, 'YYYY-MM-DD')),
+                       :division_id
+                   ) AS CUSTOMER_TYPE_ID,
+                   ct.OB_TYPE
+            FROM SFM_CUSTOMER_INFO c
+            LEFT JOIN SFM_CUST_TYPES ct
+                ON ct.CTYP_ID = get_custid_custtypeid(
+                    c.ID,
+                    get_empid_hqid(:employee_id, TO_DATE(:day_date, 'YYYY-MM-DD')),
+                    :division_id
+                )
+            WHERE c.ID = :customer_id
+            SQL, [
+                'employee_id' => $employeeId,
+                'day_date' => (string) $plan['DAY_DATE_TEXT'],
+                'division_id' => (int) $plan['DIVSN_ID'],
+                'customer_id' => $customerId,
+            ]);
+        if ($row === null) {
+            return null;
+        }
+        return [
+            'subject_id' => (int) $row['SUBJECT_ID'],
+            'CUSTOMER_TYPE_ID' => (int) ($row['CUSTOMER_TYPE_ID'] ?? 0),
+            'OB_TYPE' => (string) ($row['OB_TYPE'] ?? $orderType ?? 'P'),
+            'is_unlisted' => false,
+        ];
+    }
+
+    private function ensureListedCustomerDetail(
+        int $employeeId,
+        string $loginId,
+        array $plan,
+        int $planId,
+        int $customerId,
+        int $routeId
+    ): void {
+        $existing = $this->fetchOne(<<<'SQL'
+            SELECT ID
+            FROM SFM_DAY_PLANS_DETAILS
+            WHERE DAYPLAN_ID = :plan_id AND CUST_ID = :customer_id
+            SQL, ['plan_id' => $planId, 'customer_id' => $customerId]);
+        if ($existing !== null) {
+            return;
+        }
+
+        $route = $this->fetchOne(<<<'SQL'
+            SELECT ID, HQ_ID, TOWN_ID, ROUTE_SEQ
+            FROM SFM_ROUTE_PLANS
+            WHERE ROUTE_SEQ = :route_id
+              AND HQ_ID = get_empid_hqid(:employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'))
+              AND DIVSN_ID = :division_id
+              AND STATUS = 'A'
+            SQL, [
+                'route_id' => $routeId,
+                'employee_id' => $employeeId,
+                'day_date' => (string) $plan['DAY_DATE_TEXT'],
+                'division_id' => (int) $plan['DIVSN_ID'],
+            ]);
+        if ($route === null) {
+            throw new InvalidArgumentException('The selected route is not available.');
+        }
+
+        $listed = $this->fetchOne(<<<'SQL'
+            SELECT CUST_ID
+            FROM SFM_ROUTE_PLANS_DET
+            WHERE ROUTE_ID = :route_plan_id
+              AND CUST_ID = :customer_id
+              AND STATUS = 'A'
+              AND TO_DATE(:day_date, 'YYYY-MM-DD') BETWEEN TRUNC(EFFEC_FROM)
+                  AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
+            SQL, [
+                'route_plan_id' => (int) $route['ID'],
+                'customer_id' => $customerId,
+                'day_date' => (string) $plan['DAY_DATE_TEXT'],
+            ]);
+        if ($listed === null) {
+            throw new InvalidArgumentException('The selected customer is not on the active route.');
+        }
+
+        $this->execute(<<<'SQL'
+            INSERT INTO SFM_DAY_PLANS_DETAILS (
+                ID, DAYPLAN_ID, EMP_ID, DAY_DATE, WORK_ON, JT_EMP_ID,
+                HQ_ID, TOWN_ID, ROUTE_ID, CUST_ID, TOTAL_POB, CHG_ON, CHG_BY
+            ) VALUES (
+                NULL, :plan_id, :employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'),
+                1, NULL, :hq_id, :town_id, :route_id, :customer_id, 0,
+                SYSDATE, :login_id
+            )
+            SQL, [
+                'plan_id' => $planId,
+                'employee_id' => $employeeId,
+                'day_date' => (string) $plan['DAY_DATE_TEXT'],
+                'hq_id' => (int) $route['HQ_ID'],
+                'town_id' => (int) $route['TOWN_ID'],
+                'route_id' => (int) $route['ROUTE_SEQ'],
+                'customer_id' => $customerId,
+                'login_id' => $loginId,
+            ]);
+    }
+
+    private function pobOrderToOptions(int $employeeId, array $plan, int $customerId): array
+    {
+        $rows = $this->fetchAll(<<<'SQL'
+            SELECT ID, NAME
+            FROM (
+                SELECT 0 AS ID, 'HO' AS NAME FROM DUAL
+                UNION
+                SELECT DISTINCT c.ID, INITCAP(c.CUST_NAME) AS NAME
+                FROM SFM_ROUTE_PLANS r
+                INNER JOIN SFM_ROUTE_PLANS_DET d ON d.ROUTE_ID = r.ID
+                INNER JOIN SFM_CUSTOMER_INFO c ON c.ID = d.CUST_ID
+                INNER JOIN SFM_CUST_HQ h
+                    ON h.HQ_ID = r.HQ_ID
+                   AND h.DIVSN_ID = r.DIVSN_ID
+                   AND h.CUST_ID = d.CUST_ID
+                WHERE r.HQ_ID = get_empid_hqid(:employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'))
+                  AND r.DIVSN_ID = :division_id
+                  AND d.STATUS = 'A'
+                  AND r.STATUS = 'A'
+                  AND TO_DATE(:day_date, 'YYYY-MM-DD') BETWEEN TRUNC(d.EFFEC_FROM)
+                      AND NVL(TRUNC(d.EFFEC_TO), DATE '3000-01-01')
+                  AND h.CTYP_ID IN (
+                      SELECT TYPE_ID_TO
+                      FROM SFM_CUST_STK_MAPPING
+                      WHERE CUST_ID_FROM = :customer_id
+                  )
+            )
+            ORDER BY NAME
+            SQL, [
+                'employee_id' => $employeeId,
+                'day_date' => (string) $plan['DAY_DATE_TEXT'],
+                'division_id' => (int) $plan['DIVSN_ID'],
+                'customer_id' => $customerId,
+            ]);
+
+        return array_map(static fn (array $row): array => [
+            'id' => (int) $row['ID'],
+            'name' => (string) $row['NAME'],
+        ], $rows);
+    }
+
+    private function detailingWorkWithEmployees(int $employeeId): array
+    {
+        $rows = $this->fetchAll(<<<SQL
+            SELECT * FROM (
+                SELECT e.ID AS EMPLOYEE_ID,
+                       INITCAP(TRIM(e.FNAME || ' ' || e.MNAME || ' ' || e.LNAME)) AS EMPLOYEE_NAME
+                FROM (
+                    SELECT e.ID, e.FNAME, e.MNAME, e.LNAME, e.GEO_LEVEL, e.STATUS
+                    FROM SFM_EMPLOYEE_INFO e
+                    START WITH e.ID = :employee_id
+                    CONNECT BY PRIOR e.MANAGER_ID = e.ID
+                ) e
+                WHERE e.STATUS = 'A'
+                  AND e.ID <> :employee_id
+                  AND e.GEO_LEVEL > 15
+                UNION
+                SELECT e.ID AS EMPLOYEE_ID,
+                       INITCAP(TRIM(e.FNAME || ' ' || e.MNAME || ' ' || e.LNAME)) AS EMPLOYEE_NAME
+                FROM SFM_EMPLOYEE_INFO e
+                INNER JOIN SFM_EMP_VIEWERS v ON e.ID = v.VIEWER_ID
+                WHERE v.EMP_ID = :employee_id
+                  AND e.STATUS = 'A'
+                  AND e.GEO_LEVEL > 15
+            )
+            ORDER BY EMPLOYEE_NAME
+            SQL, ['employee_id' => $employeeId]);
+
+        return array_map(static fn (array $row): array => [
+            'employee_id' => (int) $row['EMPLOYEE_ID'],
+            'name' => (string) $row['EMPLOYEE_NAME'],
+        ], $rows);
+    }
+
+    private function detailingSelectedWorkWith(int $planId, int $customerId): array
+    {
+        $rows = $this->fetchAll(<<<'SQL'
+            SELECT DISTINCT JT_EMP_ID
+            FROM SFM_DAY_PLANS_JTEMP
+            WHERE DAYPLAN_ID = :plan_id
+              AND CUST_ID = :customer_id
+              AND JT_EMP_ID IS NOT NULL
+            SQL, ['plan_id' => $planId, 'customer_id' => $customerId]);
+
+        $ids = array_map(
+            static fn (array $row): int => (int) $row['JT_EMP_ID'],
+            $rows
+        );
+        if ($ids !== []) {
+            return $ids;
+        }
+
+        $detail = $this->fetchOne(<<<'SQL'
+            SELECT JT_EMP_ID
+            FROM (
+                SELECT JT_EMP_ID
+                FROM SFM_DAY_PLANS_DETAILS
+                WHERE DAYPLAN_ID = :plan_id
+                  AND CUST_ID = :customer_id
+                  AND JT_EMP_ID IS NOT NULL
+                ORDER BY ID
+            )
+            WHERE ROWNUM = 1
+            SQL, ['plan_id' => $planId, 'customer_id' => $customerId]);
+        return $detail === null ? [] : [(int) $detail['JT_EMP_ID']];
+    }
+
     private function activityType(string $activity, bool $isUnlisted): string
     {
         $activity = strtolower(trim($activity));
@@ -1022,8 +1413,8 @@ final class DayPlanModel extends Model
         int $employeeId
     ): ?array
     {
-        if ($activity === 'detailing' || $activity === 'sample') {
-            $itemType = $activity === 'detailing' ? 'Detailing Product' : 'Free Distribution';
+        if ($activity === 'detailing' || $activity === 'sample' || $activity === 'availability') {
+            $itemType = $activity === 'sample' ? 'Free Distribution' : 'Detailing Product';
             $balanceFilter = $activity === 'sample'
                 ? " AND GET_ITEM_BALANCE(:employee_id, i.ID, TO_DATE(:day_date, 'YYYY-MM-DD')) > 0"
                 : '';
@@ -1084,10 +1475,13 @@ final class DayPlanModel extends Model
         string $date
     ): array
     {
-        if ($activity === 'detailing' || $activity === 'sample') {
-            $itemType = $activity === 'detailing' ? 'Detailing Product' : 'Free Distribution';
+        if ($activity === 'detailing' || $activity === 'sample' || $activity === 'availability') {
+            $itemType = $activity === 'sample' ? 'Free Distribution' : 'Detailing Product';
             $balanceFilter = $activity === 'sample'
                 ? " AND GET_ITEM_BALANCE(:employee_id, i.ID, TO_DATE(:day_date, 'YYYY-MM-DD')) > 0"
+                : '';
+            $balanceSelect = $activity === 'sample'
+                ? ", GET_ITEM_BALANCE(:employee_id, i.ID, TO_DATE(:day_date, 'YYYY-MM-DD')) AS BALANCE"
                 : '';
             $params = [
                 'division_id' => $divisionId,
@@ -1099,7 +1493,7 @@ final class DayPlanModel extends Model
             $rows = $this->fetchAll(<<<SQL
                 SELECT DISTINCT i.ID AS PRODUCT_ID, i.DESCR AS PRODUCT_NAME,
                        g.GRP_ID AS CATEGORY_ID, g.GRP_DESC AS CATEGORY_NAME,
-                       g.SEQ AS CATEGORY_SEQUENCE, 0 AS RATE
+                       g.SEQ AS CATEGORY_SEQUENCE, 0 AS RATE$balanceSelect
                 FROM SFM_ITEM_MASTER i
                 INNER JOIN SFM_ITEM_DIVISIONS d
                     ON d.ITEM_ID = i.ID AND d.DIVSN_ID = :division_id
@@ -1154,6 +1548,7 @@ final class DayPlanModel extends Model
                 'product_id' => (int) $row['PRODUCT_ID'],
                 'name' => (string) $row['PRODUCT_NAME'],
                 'rate' => (float) $row['RATE'],
+                'balance' => isset($row['BALANCE']) ? (float) $row['BALANCE'] : null,
             ];
         }
         return array_values($categories);

@@ -59,7 +59,7 @@ final class RouteModel extends Model
         if ($route === null) {
             return null;
         }
-
+        
         $rows = $this->fetchAll(<<<'SQL'
             SELECT CUSTOMER_ID, CUSTOMER_NAME, CUSTOMER_TYPE, CUSTOMER_TYPE_ID,
                    CONSENT_FLAG, VERIFIED_ON, PRIMARY_PHONE, OTP_PENDING
@@ -67,10 +67,10 @@ final class RouteModel extends Model
                 SELECT d.CUST_ID AS CUSTOMER_ID,
                        INITCAP(c.CUST_NAME) AS CUSTOMER_NAME,
                        ct.CTYP_DESC AS CUSTOMER_TYPE,
-                       get_custid_custtypeid(d.CUST_ID, r.HQ_ID, r.DIVSN_ID) AS CUSTOMER_TYPE_ID,
+                       ch.CTYP_ID AS CUSTOMER_TYPE_ID,
                        NVL(ch.CONSENT_FLAG, 'N') AS CONSENT_FLAG,
                        TO_CHAR(ch.VERIFY_ON, 'DD-Mon-YY HH:MI AM') AS VERIFIED_ON,
-                       NVL(ch.PRI_CELL_NUM, c.CELL) AS PRIMARY_PHONE,
+                       NVL(TO_CHAR(ch.PRI_CELL_NUM), c.CELL) AS PRIMARY_PHONE,
                        CASE WHEN EXISTS (
                            SELECT 1
                            FROM SFM_OUTBOX_OTP o
@@ -79,7 +79,7 @@ final class RouteModel extends Model
                              AND o.OTP_FLAG = 'Consent'
                              AND o.STATUS = 'N'
                        ) THEN 'Y' ELSE 'N' END AS OTP_PENDING,
-                       get_custid_custtypesq(d.CUST_ID, r.HQ_ID, r.DIVSN_ID) AS TYPE_SEQUENCE
+                       NVL(ct.SEQ, 0) AS TYPE_SEQUENCE
                 FROM SFM_ROUTE_PLANS r
                 INNER JOIN SFM_ROUTE_PLANS_DET d ON d.ROUTE_ID = r.ID
                 INNER JOIN SFM_CUSTOMER_INFO c ON c.ID = d.CUST_ID
@@ -88,8 +88,7 @@ final class RouteModel extends Model
                    AND ch.HQ_ID = r.HQ_ID
                    AND ch.DIVSN_ID = r.DIVSN_ID
                 LEFT JOIN SFM_CUST_TYPES ct
-                    ON TO_CHAR(ct.CTYP_ID) =
-                       TRIM(get_custid_custtypeid(d.CUST_ID, r.HQ_ID, r.DIVSN_ID))
+                    ON ct.CTYP_ID = ch.CTYP_ID
                 WHERE r.ROUTE_SEQ = :route_id
                   AND r.HQ_ID = :hq_id
                   AND r.DIVSN_ID = :division_id
@@ -132,7 +131,7 @@ final class RouteModel extends Model
                    c.ADDRESS, c.STATE, c.CITY, c.PINCODE, c.LANDMARK, c.LOC_URL,
                    LOWER(c.PER_EMAIL) AS PERSONAL_EMAIL,
                    LOWER(c.BUS_EMAIL) AS BUSINESS_EMAIL,
-                   NVL(ch.PRI_CELL_NUM, c.CELL) AS PRIMARY_PHONE,
+                   NVL(TO_CHAR(ch.PRI_CELL_NUM), c.CELL) AS PRIMARY_PHONE,
                    ch.SEC_CELL_NUM AS ADDITIONAL_PHONE,
                    ch.OWNER_NAME,
                    NVL(ch.CONSENT_FLAG, 'N') AS CONSENT_FLAG,
