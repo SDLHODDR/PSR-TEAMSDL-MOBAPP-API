@@ -28,6 +28,10 @@ final class AuthController extends Controller
         $username = $body['username'] ?? null;
         $password = $body['password'] ?? null;
 
+        // Development verification only: never log passwords, tokens, or request bodies.
+        $logUsername = is_string($username) ? trim($username) : '[invalid]';
+        error_log('[SDL PSR API] Login attempt username=' . $logUsername);
+
         //Helpers::printArr('--------Request-------', [$body, $username, $password]);
         $errors = [];
         if (!is_string($username) || trim($username) === '') $errors['username'] = ['Username is required.'];
@@ -46,7 +50,11 @@ final class AuthController extends Controller
             error_log('[SDL PSR API] Login/token issuance failed: ' . get_class($exception));
             return $this->failure('Login service is temporarily unavailable.', 503, 'authentication_service_unavailable');
         }
-        if ($result === null) return $this->failure('Invalid login credentials.', 401, 'invalid_credentials');
+        if ($result === null) {
+            error_log('[SDL PSR API] Login failed username=' . $logUsername);
+            return $this->failure('Invalid login credentials.', 401, 'invalid_credentials');
+        }
+        error_log('[SDL PSR API] Login succeeded username=' . $logUsername);
         return $this->success([
             'token_type' => 'Bearer',
             'access_token' => $result['access_token'], 'expires_in' => $result['expires_in'],

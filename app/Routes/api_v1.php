@@ -8,6 +8,8 @@ use App\Controllers\DatabaseHealthController;
 use App\Controllers\DayPlanController;
 use App\Controllers\DashboardController;
 use App\Controllers\ExpensesController;
+use App\Controllers\LeaveController;
+use App\Controllers\LeaderboardController;
 use App\Controllers\ExampleController;
 use App\Controllers\HealthController;
 use App\Controllers\NonFieldActivityController;
@@ -34,7 +36,11 @@ $router->get('/api/v1/auth/me', [AuthController::class, 'me'], [new Authenticati
 $businessMiddleware = [new AuthenticationMiddleware(), new EmployeeAccessMiddleware()];
 
 $router->get('/api/v1/dashboard', [DashboardController::class, 'index'], $businessMiddleware);
+$router->get('/api/v1/leaderboard', [LeaderboardController::class, 'index'], $businessMiddleware);
 $router->get('/api/v1/expenses', [ExpensesController::class, 'index'], $businessMiddleware);
+$router->get('/api/v1/leaves', [LeaveController::class, 'index'], $businessMiddleware);
+$router->get('/api/v1/leaves/options', [LeaveController::class, 'options'], $businessMiddleware);
+$router->post('/api/v1/leaves', [LeaveController::class, 'save'], $businessMiddleware);
 $router->get('/api/v1/reports/monthly', [ReportsController::class, 'monthly'], $businessMiddleware);
 $router->get('/api/v1/reports/daily', [ReportsController::class, 'daily'], $businessMiddleware);
 $router->get('/api/v1/pob-sob', [PobSobController::class, 'index'], $businessMiddleware);

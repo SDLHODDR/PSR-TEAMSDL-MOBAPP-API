@@ -1,5 +1,7 @@
 /vendor/
 /.env
+/.env.local
+/.env.production
 /public/hot
 /public/storage
 /storage/framework/cache/data/*

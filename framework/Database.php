@@ -19,16 +19,23 @@ final class Database
     ) {
     }
 
-    public static function fromEnvironment(): self
+    public static function fromEnvironment(string $profile = 'teamsdl'): self
     {
-        $username = trim((string) getenv('ORACLE_USER'));
-        $password = (string) getenv('ORACLE_PASSWORD');
-        $connectionString = trim((string) getenv('ORACLE_CONNECTION_STRING'));
-        $charset = trim((string) (getenv('ORACLE_CHARSET') ?: 'AL32UTF8'));
+        $profile = strtolower(trim($profile));
+        $prefix = match ($profile) {
+            'teamsdl' => 'TEAMSDL_ORACLE_',
+            'eportal' => 'EPORTAL_ORACLE_',
+            default => throw new DatabaseException('Unknown Oracle database profile.'),
+        };
+
+        $username = trim((string) getenv($prefix . 'USER'));
+        $password = (string) getenv($prefix . 'PASSWORD');
+        $connectionString = trim((string) getenv($prefix . 'CONNECTION_STRING'));
+        $charset = trim((string) (getenv($prefix . 'CHARSET') ?: 'AL32UTF8'));
 
         if ($username === '' || $password === '' || $connectionString === '') {
             throw new DatabaseException(
-                'Oracle configuration is incomplete. Set ORACLE_USER, ORACLE_PASSWORD and ORACLE_CONNECTION_STRING.'
+                'Oracle configuration is incomplete for the selected database profile.'
             );
         }
 
@@ -218,7 +225,13 @@ final class Database
 
             if (!@oci_execute($statement, $mode)) {
                 $this->logStatementError($statement, 'Oracle statement execution failed');
-                throw new DatabaseException('The database operation failed.');
+                $error = oci_error($statement);
+                $message = 'The database operation failed.';
+                if (strtolower((string) getenv('APP_ENV')) === 'local' && is_array($error)) {
+                    $oracleMessage = trim((string) ($error['message'] ?? ''));
+                    if ($oracleMessage !== '') $message .= ' ' . $oracleMessage;
+                }
+                throw new DatabaseException($message);
             }
 
             return $statement;

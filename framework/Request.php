@@ -39,6 +39,17 @@ final class Request
             $path = '/';
         }
 
+        // When deployed below a shared Apache path such as
+        // /myspace/sfm_mobapp, remove that prefix before route matching.
+        // Requests deployed at the domain root remain unchanged.
+        $basePath = rtrim((string) (getenv('APP_BASE_PATH') ?: ''), '/');
+        if (
+            $basePath !== ''
+            && ($path === $basePath || str_starts_with($path, $basePath . '/'))
+        ) {
+            $path = substr($path, strlen($basePath)) ?: '/';
+        }
+
         $headers = function_exists('getallheaders') ? getallheaders() : [];
         foreach ($_SERVER as $key => $value) {
             if (str_starts_with($key, 'HTTP_')) {

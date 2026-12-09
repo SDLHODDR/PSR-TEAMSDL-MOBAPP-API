@@ -2,6 +2,10 @@
 
 Adds a small OCI8 database layer to the Phase 1 framework. It is intended for PHP 8.5, XAMPP/Apache, Oracle Database 12c, and later Flutter API integration.
 
+## Current authentication architecture
+
+The active initial-release authentication flow is JWT-only. See [docs/JWT_INITIAL_RELEASE.md](docs/JWT_INITIAL_RELEASE.md) for RS256 key configuration, the 30-minute token lifetime, login, `auth/me`, HTTP 401 behavior, and stateless logout. The opaque refresh-token implementation described in the historical Phase 4 sections is retained for future migration only and is not registered in the active routes.
+
 ## 1. Install/update
 
 Extract the project, then from its root:
@@ -14,18 +18,36 @@ No additional third-party runtime packages are required.
 
 ## 2. Configure Oracle
 
-Copy `.env.example` to `.env`, then replace the placeholder settings:
+Copy `.env.example` to `.env`, then replace the placeholder settings. This checkout also has environment-specific working copies in `.env.local` and `.env.production`; select one before starting the API:
+
+```powershell
+Copy-Item .env.local .env -Force       # local debugging
+# or
+Copy-Item .env.production .env -Force # production-like configuration
+```
+
+For local API access, use `http://127.0.0.1:8080` or `http://localhost:8080`. The
+`Wi-Fi` address `192.168.24.95` is only needed when another device on the same
+network must call this API. Do not use the Wi-Fi or ZeroTier address as the
+Oracle host unless that machine is actually running Oracle. Set the Oracle
+connection string to the Oracle server's hostname/IP, port, and service name.
 
 ```text
-ORACLE_USER=your_schema_username
-ORACLE_PASSWORD=your_real_password
-ORACLE_CONNECTION_STRING=//dbhost.example:1521/service_name
-ORACLE_CHARSET=AL32UTF8
+TEAMSDL_ORACLE_USER=your_teamsdl_schema_username
+TEAMSDL_ORACLE_PASSWORD=your_teamsdl_password
+TEAMSDL_ORACLE_CONNECTION_STRING=//teamsdl-db.example:1521/service_name
+TEAMSDL_ORACLE_CHARSET=AL32UTF8
+EPORTAL_ORACLE_USER=your_eportal_schema_username
+EPORTAL_ORACLE_PASSWORD=your_eportal_password
+EPORTAL_ORACLE_CONNECTION_STRING=//eportal-db.example:1521/service_name
+EPORTAL_ORACLE_CHARSET=AL32UTF8
 ```
 
 Use the exact hostname, port, and service name supplied by your Oracle DBA. Do not assume `ORCLPDB1` is your service name. For Oracle 12c, the connection string is commonly `hostname:1521/service_name` or `//hostname:1521/service_name`. A local TNS alias may also be used if Oracle Client/network configuration is correctly set up.
 
 The minimal `.env` loader supports basic `KEY=value` entries and single/double-quoted values. Existing process environment variables take precedence. Avoid complex values containing shell-style escapes or embedded comment syntax. Protect `.env` with filesystem permissions and keep it out of source control.
+
+For customer consent OTP delivery, configure `SMS_GATEWAY_URL`, `SMS_GATEWAY_USERNAME`, `SMS_GATEWAY_PASSWORD`, `SMS_GATEWAY_SENDER`, and `SMS_GATEWAY_CONSENT_TEMPLATE_ID` in `.env`. Use separate gateway credentials for local and production environments; never commit them.
 
 ## 3. Confirm OCI8 in the same runtime
 
@@ -53,6 +75,7 @@ curl.exe -i http://127.0.0.1:8080/api/v1/health/db
 
 - `/api/v1/health` checks the PHP API process only.
 - `/api/v1/health/db` opens an OCI8 connection and executes `SELECT 1 AS HEALTH_CHECK FROM DUAL`.
+- The DB endpoint is enabled locally by `APP_HEALTH_DB_ENABLED=true`; keep it disabled in production unless it is protected.
 - A successful DB health check returns HTTP 200.
 - Missing configuration, missing OCI8, or an unreachable database returns HTTP 503 without exposing credentials or raw Oracle error details to the client.
 
@@ -61,7 +84,8 @@ curl.exe -i http://127.0.0.1:8080/api/v1/health/db
 ```php
 use SDL\Framework\Database;
 
-$db = Database::fromEnvironment();
+$db = Database::fromEnvironment(); // TEAMSDL (default)
+$leaveDb = Database::fromEnvironment('eportal');
 
 // SELECT: bind values rather than concatenating user input.
 $row = $db->fetchOne(

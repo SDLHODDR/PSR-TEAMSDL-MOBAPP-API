@@ -24,16 +24,20 @@ final class AuthenticationMiddleware implements MiddlewareInterface
             $verified = (new TokenService())->verifyAccessToken($rawToken);
             $claims = $verified['claims'];
             $employeeId = (int) $claims['sub'];
-
-            $request->setAttribute('authenticated_employee_id', $employeeId);
-            $request->setAttribute('authenticated_employee', [
-                'login_id' => $claims['login_id'] ?? null,
-                'emp_id' => $employeeId,
-            ]);
-            return $next($request);
         } catch (Throwable $exception) {
-            return $this->unauthorized('The access token is invalid or expired.');
+            $message = strtolower((string) getenv('APP_ENV')) === 'local'
+                ? 'The access token is invalid or expired: ' . $exception->getMessage()
+                : 'The access token is invalid or expired.';
+            error_log('[SDL PSR API] Authentication failed for ' . $request->path() . ': ' . $exception->getMessage());
+            return $this->unauthorized($message);
         }
+
+        $request->setAttribute('authenticated_employee_id', $employeeId);
+        $request->setAttribute('authenticated_employee', [
+            'login_id' => $claims['login_id'] ?? null,
+            'emp_id' => $employeeId,
+        ]);
+        return $next($request);
     }
 
     private function unauthorized(string $message): Response
