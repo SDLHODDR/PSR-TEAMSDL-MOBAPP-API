@@ -8,6 +8,7 @@ use App\Controllers\DatabaseHealthController;
 use App\Controllers\DayPlanController;
 use App\Controllers\DashboardController;
 use App\Controllers\ExpensesController;
+use App\Controllers\GpsLocationEventController;
 use App\Controllers\LeaveController;
 use App\Controllers\LeaderboardController;
 use App\Controllers\ExampleController;
@@ -32,6 +33,10 @@ if (filter_var(getenv('APP_HEALTH_DB_ENABLED') ?: 'false', FILTER_VALIDATE_BOOL)
 $router->post('/api/v1/auth/login', [AuthController::class, 'login']);
 $router->post('/api/v1/auth/logout', [AuthController::class, 'logout'], [new AuthenticationMiddleware()]);
 $router->get('/api/v1/auth/me', [AuthController::class, 'me'], [new AuthenticationMiddleware()]);
+$router->post('/api/v1/gps/location-events', [GpsLocationEventController::class, 'store'], [new AuthenticationMiddleware()]);
+$router->get('/api/v1/gps/employees/{employeeId}/overview', [GpsLocationEventController::class, 'overview'], [new AuthenticationMiddleware()]);
+$router->post('/api/v1/gps/location-requests', [GpsLocationEventController::class, 'requestRefresh'], [new AuthenticationMiddleware()]);
+$router->get('/api/v1/gps/location-requests', [GpsLocationEventController::class, 'pendingRequests'], [new AuthenticationMiddleware()]);
 
 $businessMiddleware = [new AuthenticationMiddleware(), new EmployeeAccessMiddleware()];
 

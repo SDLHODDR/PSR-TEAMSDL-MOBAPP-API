@@ -40,6 +40,7 @@ final class AuthService
         if (!is_numeric($employee['emp_id']) || (int) $employee['emp_id'] <= 0) {
             throw new InvalidArgumentException('The employee record has an invalid identifier.');
         }
+        
         return $this->tokenService->issueAccessToken((int) $employee['emp_id'], (string) $employee['login_id']);
     }
 

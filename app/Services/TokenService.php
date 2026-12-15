@@ -17,6 +17,7 @@ final class TokenService
     public function issueAccessToken(int $employeeId, string $loginId, ?DateTimeImmutable $now = null): array
     {
         if ($employeeId <= 0) throw new RuntimeException('The employee identifier is invalid.');
+        
         $issuedAt = $now ?? $this->utcNow();
         $expiresAt = $issuedAt->modify('+' . self::ACCESS_TOKEN_TTL_SECONDS . ' seconds');
         $claims = [
@@ -26,14 +27,19 @@ final class TokenService
             // Existing audit fields such as tour-plan CHG_BY require the login ID.
             'login_id' => $loginId,
         ];
+        
         $header = ['typ' => 'JWT', 'alg' => self::ALGORITHM];
         $encodedHeader = $this->base64UrlEncode($this->jsonEncode($header));
         $encodedClaims = $this->base64UrlEncode($this->jsonEncode($claims));
+
+        
         $signingInput = $encodedHeader . '.' . $encodedClaims;
         $signature = '';
+        
         if (!openssl_sign($signingInput, $signature, $this->privateKey(), OPENSSL_ALGO_SHA256)) {
             throw new RuntimeException('Unable to sign the access token.');
         }
+        
         return [
             'access_token' => $signingInput . '.' . $this->base64UrlEncode($signature),
             'expires_in' => self::ACCESS_TOKEN_TTL_SECONDS,
