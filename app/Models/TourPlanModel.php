@@ -112,7 +112,8 @@ final class TourPlanModel extends Model
         $rows = $this->fetchAll(<<<'SQL'
             SELECT p.ID AS PLAN_ID, p.TOUR_MONTH, p.STATUS AS PLAN_STATUS,
                    d.ID AS DETAIL_ID, d.TOUR_DATE, d.ACT_TYPE, d.ROUTE_ID,
-                   d.TOUR_HQ, d.JT_EMP_ID, d.TOWN, d.REMARK, d.STATUS AS DETAIL_STATUS,
+                   d.TOUR_HQ, d.JT_EMP_ID, get_emp_nm(d.JT_EMP_ID) AS JT_EMP_NAME,
+                   d.TOWN, d.REMARK, d.STATUS AS DETAIL_STATUS,
                    a.ACT_DESC,
                    TO_CHAR(d.TOUR_DATE, 'YYYY-MM-DD') AS TOUR_DATE_TEXT,
                    TO_CHAR(p.TOUR_MONTH, 'YYYY-MM') AS TOUR_MONTH_TEXT
@@ -200,6 +201,7 @@ final class TourPlanModel extends Model
                 'route_id' => $row['ROUTE_ID'] === null ? null : (int) $row['ROUTE_ID'],
                 'tour_hq' => $row['TOUR_HQ'] === null ? null : (int) $row['TOUR_HQ'],
                 'joint_employee_id' => $row['JT_EMP_ID'] === null ? null : (int) $row['JT_EMP_ID'],
+                'joint_employee_name' => $row['JT_EMP_NAME'] === null ? null : (string) $row['JT_EMP_NAME'],
                 'town' => $row['TOWN'],
                 'remark' => $row['REMARK'],
                 'status' => $row['DETAIL_STATUS'],
@@ -275,9 +277,10 @@ final class TourPlanModel extends Model
     public function submit(int $employeeId, string $loginId, string $month, ?array $days = null): array
     {
         $month = $this->month($month);
+        $taskMonth = (new \DateTimeImmutable($month . '-01'))->format('M-Y');
         $normalizedDays = $days === null ? null : $this->normalizeDays($month, $days);
 
-        return $this->transaction(function () use ($employeeId, $loginId, $month, $normalizedDays): array {
+        return $this->transaction(function () use ($employeeId, $loginId, $month, $taskMonth, $normalizedDays): array {
             $plan = $this->fetchOne(
                 'SELECT ID, STATUS 
                 FROM SFM_TOUR_PLANS 
@@ -399,7 +402,7 @@ final class TourPlanModel extends Model
                 RETURNING ID INTO :return_id
                 SQL, [
                     'plan_id' => $plan['ID'], 
-                    'description' => $month, 
+                    'description' => $taskMonth,
                     'employee_id' => $employeeId, 
                     'manager_id' => $manager['MANAGER_ID']
                 ], ':return_id');

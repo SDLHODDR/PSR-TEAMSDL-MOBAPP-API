@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+header('X-Backend-Node: 152');
+header('X-Backend-Host: ' . gethostname());
+
 use SDL\Framework\Env;
 use SDL\Framework\ErrorHandler;
 use SDL\Framework\Request;

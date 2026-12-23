@@ -167,15 +167,18 @@ final class LeaveModel extends Model
         }
         if ($code === 'OL') {
             $optionalHoliday = $this->fetchOne(<<<'SQL'
-                SELECT 1 AS FOUND
-                FROM BCS_HOLIDAYS@EPPLIVE_LINK h
-                WHERE h.HOL_TYPE = 'O'
-                  AND TRUNC(h.HOL_DATE) = TO_DATE(:leave_date, 'YYYY-MM-DD')
-                  AND h.HOL_GRP = (
-                      SELECT HOL_TBLNO FROM BCS_EMPLOYEE@EPPLIVE_LINK
-                      WHERE EMP_CODE = :employee_code
-                  )
-                FETCH FIRST 1 ROW ONLY
+                SELECT FOUND
+                FROM (
+                    SELECT 1 AS FOUND
+                    FROM BCS_HOLIDAYS@EPPLIVE_LINK h
+                    WHERE h.HOL_TYPE = 'O'
+                      AND TRUNC(h.HOL_DATE) = TO_DATE(:leave_date, 'YYYY-MM-DD')
+                      AND h.HOL_GRP = (
+                          SELECT HOL_TBLNO FROM BCS_EMPLOYEE@EPPLIVE_LINK
+                          WHERE EMP_CODE = :employee_code
+                      )
+                )
+                WHERE ROWNUM = 1
                 SQL, ['leave_date' => $from->format('Y-m-d'), 'employee_code' => $employeeCode]);
             if ($optionalHoliday === null) {
                 throw new InvalidArgumentException('Optional leave is not applicable on this date.');
@@ -187,16 +190,19 @@ final class LeaveModel extends Model
 
         $id = $this->transaction(function () use ($employeeCode, $loginId, $code, $from, $to, $starts, $ends, $reason, $days): string {
             $overlap = $this->fetchOne(<<<'SQL'
-                SELECT 1 AS FOUND FROM BCS_EMP_LEAVES_TEMP
-                WHERE EMP_CODE = :employee_code AND STATUS NOT IN ('X', 'R')
-                  AND LVE_DATE_FR <= TO_DATE(:to_date, 'YYYY-MM-DD')
-                  AND LVE_DATE_TO >= TO_DATE(:from_date, 'YYYY-MM-DD')
-                UNION ALL
-                SELECT 1 FROM BCS_EMP_LEAVES
-                WHERE EMP_CODE = :employee_code_approved AND STATUS <> 'X'
-                  AND LVE_DATE_FR <= TO_DATE(:to_date_approved, 'YYYY-MM-DD')
-                  AND LVE_DATE_TO >= TO_DATE(:from_date_approved, 'YYYY-MM-DD')
-                FETCH FIRST 1 ROW ONLY
+                SELECT FOUND
+                FROM (
+                    SELECT 1 AS FOUND FROM BCS_EMP_LEAVES_TEMP
+                    WHERE EMP_CODE = :employee_code AND STATUS NOT IN ('X', 'R')
+                      AND LVE_DATE_FR <= TO_DATE(:to_date, 'YYYY-MM-DD')
+                      AND LVE_DATE_TO >= TO_DATE(:from_date, 'YYYY-MM-DD')
+                    UNION ALL
+                    SELECT 1 FROM BCS_EMP_LEAVES
+                    WHERE EMP_CODE = :employee_code_approved AND STATUS <> 'X'
+                      AND LVE_DATE_FR <= TO_DATE(:to_date_approved, 'YYYY-MM-DD')
+                      AND LVE_DATE_TO >= TO_DATE(:from_date_approved, 'YYYY-MM-DD')
+                )
+                WHERE ROWNUM = 1
                 SQL, [
                     'employee_code' => $employeeCode, 'to_date' => $to->format('Y-m-d'),
                     'from_date' => $from->format('Y-m-d'), 'employee_code_approved' => $employeeCode,
@@ -205,12 +211,15 @@ final class LeaveModel extends Model
             if ($overlap !== null) throw new InvalidArgumentException('Leave already available for this period.');
             if ($code !== 'LWP') {
                 $balance = $this->fetchOne(<<<'SQL'
-                    SELECT BAL_DAYS - NVL((SELECT SUM(TOTAL_DAYS) FROM BCS_EMP_LEAVES_TEMP t
-                        WHERE t.EMP_CODE = b.EMP_CODE AND t.LVE_CODE = b.LVE_CODE AND t.STATUS = 'T'), 0) AS NET_BALANCE
-                    FROM BCS_LEAVE_BALANCE b
-                    WHERE b.EMP_CODE = :employee_code AND TRIM(b.LVE_CODE) = :leave_code
-                      AND b.STATUS = 'A' AND TRUNC(SYSDATE) BETWEEN b.EFF_DATE AND b.UPTO_DATE
-                    FETCH FIRST 1 ROW ONLY
+                    SELECT NET_BALANCE
+                    FROM (
+                        SELECT BAL_DAYS - NVL((SELECT SUM(TOTAL_DAYS) FROM BCS_EMP_LEAVES_TEMP t
+                            WHERE t.EMP_CODE = b.EMP_CODE AND t.LVE_CODE = b.LVE_CODE AND t.STATUS = 'T'), 0) AS NET_BALANCE
+                        FROM BCS_LEAVE_BALANCE b
+                        WHERE b.EMP_CODE = :employee_code AND TRIM(b.LVE_CODE) = :leave_code
+                          AND b.STATUS = 'A' AND TRUNC(SYSDATE) BETWEEN b.EFF_DATE AND b.UPTO_DATE
+                    )
+                    WHERE ROWNUM = 1
                     SQL, ['employee_code' => $employeeCode, 'leave_code' => $code]);
                 if ($balance === null) throw new InvalidArgumentException('The selected leave code is not available.');
                 if ((float) $balance['NET_BALANCE'] < $days) throw new InvalidArgumentException('Insufficient leave balance.');

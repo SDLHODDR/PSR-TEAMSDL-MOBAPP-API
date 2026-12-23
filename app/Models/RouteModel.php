@@ -62,7 +62,7 @@ final class RouteModel extends Model
         
         $rows = $this->fetchAll(<<<'SQL'
             SELECT CUSTOMER_ID, CUSTOMER_NAME, CUSTOMER_TYPE, CUSTOMER_TYPE_ID,
-                   CONSENT_FLAG, VERIFIED_ON, PRIMARY_PHONE, OTP_PENDING
+                   CONSENT_FLAG, VERIFIED_ON, PRIMARY_PHONE, LOCATION_URL, OTP_PENDING
             FROM (
                 SELECT d.CUST_ID AS CUSTOMER_ID,
                        INITCAP(c.CUST_NAME) AS CUSTOMER_NAME,
@@ -71,6 +71,7 @@ final class RouteModel extends Model
                        NVL(ch.CONSENT_FLAG, 'N') AS CONSENT_FLAG,
                        TO_CHAR(ch.VERIFY_ON, 'DD-Mon-YY HH:MI AM') AS VERIFIED_ON,
                        NVL(TO_CHAR(ch.PRI_CELL_NUM), c.CELL) AS PRIMARY_PHONE,
+                       c.LOC_URL AS LOCATION_URL,
                        CASE WHEN EXISTS (
                            SELECT 1
                            FROM SFM_OUTBOX_OTP o
@@ -115,6 +116,7 @@ final class RouteModel extends Model
                 'verified' => $row['CONSENT_FLAG'] === 'Y',
                 'verified_on' => $row['VERIFIED_ON'],
                 'primary_phone' => $row['PRIMARY_PHONE'],
+                'location_url' => (string) ($row['LOCATION_URL'] ?? ''),
                 'otp_pending' => $row['OTP_PENDING'] === 'Y',
             ], $rows),
         ];
@@ -304,7 +306,8 @@ final class RouteModel extends Model
         }
 
         $otp = str_pad((string) random_int(0, 9999), 4, '0', STR_PAD_LEFT);
-        $this->transaction(function () use ($customer, $employeeId, $loginId, $customerId, $otp): void {
+        $mobileNumber = trim((string) getenv('CONSENT_OTP_TEST_MOBILE')) ?: (string) $customer['primary_phone'];
+        $this->transaction(function () use ($customer, $employeeId, $loginId, $customerId, $otp, $mobileNumber): void {
             $this->execute(<<<'SQL'
                 INSERT INTO SFM_OUTBOX_OTP (
                     ID, DAYPLAN_ID, EMP_ID, DAY_DATE, CUST_ID, CUST_ID_TO,
@@ -317,11 +320,11 @@ final class RouteModel extends Model
                     'employee_id' => $employeeId,
                     'customer_id' => $customerId,
                     'otp' => $otp,
-                    'mobile_number' => (string) $customer['primary_phone'],
+                    'mobile_number' => $mobileNumber,
                     'login_id' => $loginId,
                 ]);
             (new SmsGatewayService())->sendConsentOtp(
-                (string) $customer['primary_phone'],
+                $mobileNumber,
                 $otp
             );
         });
@@ -349,27 +352,51 @@ final class RouteModel extends Model
             return true;
         }
 
-        $pending = $this->fetchOne(<<<'SQL'
+        $otpLookupSql = <<<'SQL'
             SELECT ID
-            FROM SFM_OUTBOX_OTP
-            WHERE CUST_ID = :customer_id
-              AND EMP_ID = :employee_id
-              AND OTP_NO = :otp
-              AND OTP_FLAG = 'Consent'
-              AND STATUS = 'N'
-            ORDER BY CHG_ON DESC, ID DESC
-            FETCH FIRST 1 ROWS ONLY
-            SQL, [
+            FROM (
+                SELECT ID
+                FROM SFM_OUTBOX_OTP
+                WHERE CUST_ID = :customer_id
+                  AND EMP_ID = :employee_id
+                  AND OTP_NO = :otp
+                  AND OTP_FLAG = 'Consent'
+                  AND STATUS = 'N'
+                ORDER BY CHG_ON DESC, ID DESC
+            )
+            WHERE ROWNUM = 1
+            SQL;
+        $otpLookupParams = [
+            'customer_id' => $customerId,
+            'employee_id' => $employeeId,
+            'otp' => $otp,
+        ];
+        $this->logConsentOtpDebug('OTP lookup', [
+            'sql' => $this->compactSql($otpLookupSql),
+            'params' => [
                 'customer_id' => $customerId,
                 'employee_id' => $employeeId,
-                'otp' => $otp,
-            ]);
+                'otp' => $this->maskedOtp($otp),
+            ],
+        ]);
+        $pending = $this->fetchOne($otpLookupSql, $otpLookupParams);
+        $this->logConsentOtpDebug('OTP lookup result', [
+            'found' => $pending !== null,
+            'otp_id' => $pending['ID'] ?? null,
+        ]);
         if ($pending === null) {
             return false;
         }
 
+        $this->logConsentOtpDebug('Starting verification transaction', [
+            'customer_id' => $customerId,
+            'employee_id' => $employeeId,
+            'otp_id' => $pending['ID'] ?? null,
+            'scope' => $scope,
+        ]);
+
         $this->transaction(function () use ($scope, $customerId, $loginId, $pending): void {
-            $updated = $this->execute(<<<'SQL'
+            $customerUpdateSql = <<<'SQL'
                 UPDATE SFM_CUST_HQ
                 SET CONSENT_FLAG = 'Y',
                     VERIFY_ON = SYSDATE,
@@ -378,21 +405,52 @@ final class RouteModel extends Model
                   AND DIVSN_ID = :division_id
                   AND HQ_ID = :hq_id
                   AND NVL(CONSENT_FLAG, 'N') <> 'Y'
-                SQL, [
-                    'login_id' => $loginId,
-                    'customer_id' => $customerId,
-                    'division_id' => $scope['division_id'],
-                    'hq_id' => $scope['hq_id'],
-                ]);
+                SQL;
+            $customerUpdateParams = [
+                'login_id' => $loginId,
+                'customer_id' => $customerId,
+                'division_id' => $scope['division_id'],
+                'hq_id' => $scope['hq_id'],
+            ];
+            $this->logConsentOtpDebug('Customer verification update', [
+                'sql' => $this->compactSql($customerUpdateSql),
+                'params' => $customerUpdateParams,
+            ]);
+            $updated = $this->execute($customerUpdateSql, $customerUpdateParams);
+            $this->logConsentOtpDebug('Customer verification update result', ['rows' => $updated]);
             if ($updated !== 1) {
                 throw new InvalidArgumentException('Customer verification could not be updated.');
             }
-            $this->execute(
-                "UPDATE SFM_OUTBOX_OTP SET STATUS = 'A' WHERE ID = :otp_id AND STATUS = 'N'",
-                ['otp_id' => (int) $pending['ID']]
-            );
+
+            $otpStatusUpdateSql = "UPDATE SFM_OUTBOX_OTP SET STATUS = 'A' WHERE ID = :otp_id AND STATUS = 'N'";
+            $otpStatusUpdateParams = ['otp_id' => (int) $pending['ID']];
+            $this->logConsentOtpDebug('OTP status update', [
+                'sql' => $this->compactSql($otpStatusUpdateSql),
+                'params' => $otpStatusUpdateParams,
+            ]);
+            $statusUpdated = $this->execute($otpStatusUpdateSql, $otpStatusUpdateParams);
+            $this->logConsentOtpDebug('OTP status update result', ['rows' => $statusUpdated]);
         });
+        $this->logConsentOtpDebug('Verification transaction committed', [
+            'customer_id' => $customerId,
+            'otp_id' => $pending['ID'] ?? null,
+        ]);
         return true;
+    }
+
+    private function logConsentOtpDebug(string $event, array $context = []): void
+    {
+        error_log('[SDL PSR API] Consent OTP ' . $event . ': ' . json_encode($context, JSON_UNESCAPED_SLASHES));
+    }
+
+    private function compactSql(string $sql): string
+    {
+        return (string) preg_replace('/\s+/', ' ', trim($sql));
+    }
+
+    private function maskedOtp(string $otp): string
+    {
+        return str_repeat('*', max(0, strlen($otp) - 2)) . substr($otp, -2);
     }
 
     private function employeeScope(int $employeeId): array
@@ -478,7 +536,7 @@ final class RouteModel extends Model
     {
         $profile = [];
         foreach ([
-            'address' => 50,
+            'address' => 300,
             'state' => 100,
             'city' => 50,
             'pincode' => 20,

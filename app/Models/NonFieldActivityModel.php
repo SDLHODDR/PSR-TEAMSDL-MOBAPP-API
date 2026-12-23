@@ -125,12 +125,15 @@ final class NonFieldActivityModel extends Model
 
         $manager = $this->fetchOne(<<<'SQL'
             SELECT MANAGER_ID
-            FROM SFM_EMP_MGR
-            WHERE EMP_ID = :employee_id
-              AND TRUNC(SYSDATE) BETWEEN TRUNC(EFFEC_FROM)
-                  AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
-            ORDER BY EFFEC_FROM DESC
-            FETCH FIRST 1 ROWS ONLY
+            FROM (
+                SELECT MANAGER_ID
+                FROM SFM_EMP_MGR
+                WHERE EMP_ID = :employee_id
+                  AND TRUNC(SYSDATE) BETWEEN TRUNC(EFFEC_FROM)
+                      AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
+                ORDER BY EFFEC_FROM DESC
+            )
+            WHERE ROWNUM = 1
             SQL, ['employee_id' => $employeeId]);
         if ($manager === null || empty($manager['MANAGER_ID'])) {
             throw new InvalidArgumentException('No active manager is configured for this employee.');
@@ -199,13 +202,16 @@ final class NonFieldActivityModel extends Model
 
             $task = $this->fetchOne(<<<'SQL'
                 SELECT ID
-                FROM SFM_USER_TASKS
-                WHERE TASK_GROUP = 'NonFldAuth'
-                  AND TRAN_ID = :activity_id
-                  AND EMP_ID = :employee_id
-                  AND EMP_ID_FOR = :manager_id
-                  AND STATUS = 'O'
-                FETCH FIRST 1 ROWS ONLY
+                FROM (
+                    SELECT ID
+                    FROM SFM_USER_TASKS
+                    WHERE TASK_GROUP = 'NonFldAuth'
+                      AND TRAN_ID = :activity_id
+                      AND EMP_ID = :employee_id
+                      AND EMP_ID_FOR = :manager_id
+                      AND STATUS = 'O'
+                )
+                WHERE ROWNUM = 1
                 SQL, [
                     'activity_id' => $activityId,
                     'employee_id' => $employeeId,

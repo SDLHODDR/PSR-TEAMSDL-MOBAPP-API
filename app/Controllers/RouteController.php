@@ -182,8 +182,14 @@ final class RouteController extends Controller
         } catch (InvalidArgumentException $exception) {
             return $this->failure($exception->getMessage(), 422, 'validation_failed');
         } catch (Throwable $exception) {
-            error_log('[SDL PSR API] Consent OTP verification failed: ' . get_class($exception));
-            return $this->failure('The consent OTP could not be verified.', 503, 'consent_otp_verification_failed');
+            error_log('[SDL PSR API] Consent OTP verification failed: ' . get_class($exception) . ': ' . $exception->getMessage());
+            $isLocal = strtolower((string) getenv('APP_ENV')) !== 'production';
+            return $this->failure(
+                $isLocal ? $exception->getMessage() : 'The consent OTP could not be verified.',
+                503,
+                'consent_otp_verification_failed',
+                $isLocal ? ['exception' => get_class($exception)] : []
+            );
         }
         if ($verified === null) {
             return $this->failure('The requested route customer was not found.', 404, 'route_customer_not_found');

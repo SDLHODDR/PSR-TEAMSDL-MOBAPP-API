@@ -125,7 +125,7 @@ final class EmployeeAuthModel extends Model
             SQL, ['employee_id' => $employeeId]);
             // Resolve the division independently as the geography hierarchy can
             // be unavailable for an employee while SFM_EMP_DIVISIONS is valid.
-        $divisionId = $hq['DIVSN_ID'] ?? ($divisions[0] ?? null);
+        $divisionId = $hq['DIVSN_ID'] ?? ($divisions[0]['DIVSN_ID'] ?? null);
         $division = null;
         if ($divisionId !== null && $divisionId !== '') {
             $division = $this->fetchOne(

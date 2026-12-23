@@ -393,6 +393,18 @@ final class DayPlanModel extends Model
             $normalizedCustomerIds[] = $customerId;
         }
         $customerIds = array_values(array_unique($normalizedCustomerIds));
+        $workWithInput = $input['work_with_ids'] ?? [];
+        if (!is_array($workWithInput)) {
+            throw new InvalidArgumentException('work_with_ids must be an array.');
+        }
+        $workWithIds = [];
+        foreach ($workWithInput as $value) {
+            $workWithId = $this->positiveId($value);
+            if ($workWithId !== null) {
+                $workWithIds[] = $workWithId;
+            }
+        }
+        $workWithIds = array_values(array_unique($workWithIds));
 
         $plan = $this->findOwnedPlan($employeeId, $planId);
         if ($plan === null) {
@@ -418,7 +430,7 @@ final class DayPlanModel extends Model
             throw new InvalidArgumentException('The selected route is not available.');
         }
 
-        return $this->transaction(function () use ($employeeId, $loginId, $planId, $route, $customerIds, $date): array {
+        return $this->transaction(function () use ($employeeId, $loginId, $planId, $route, $customerIds, $workWithIds, $date): array {
             $lockedPlan = $this->findOwnedPlan($employeeId, $planId, true);
             if ($lockedPlan === null) {
                 throw new InvalidArgumentException('The day plan was not found.');
@@ -452,7 +464,7 @@ final class DayPlanModel extends Model
                             HQ_ID, TOWN_ID, ROUTE_ID, CUST_ID, TOTAL_POB, CHG_ON, CHG_BY
                         ) VALUES (
                             NULL, :plan_id, :employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'),
-                            1, NULL, :hq_id, :town_id, :route_id, :customer_id, 0, SYSDATE, :login_id
+                            1, :work_with_id, :hq_id, :town_id, :route_id, :customer_id, 0, SYSDATE, :login_id
                         )
                         SQL, [
                             'plan_id' => $planId,
@@ -463,6 +475,7 @@ final class DayPlanModel extends Model
                             'route_id' => (int) $route['ROUTE_SEQ'],
                             'customer_id' => $customerId,
                             'login_id' => $loginId,
+                            'work_with_id' => $workWithIds[0] ?? null,
                         ]);
                 } else {
                     $this->execute(<<<'SQL'
@@ -470,7 +483,7 @@ final class DayPlanModel extends Model
                         SET HQ_ID = :hq_id,
                             TOWN_ID = :town_id,
                             ROUTE_ID = :route_id,
-                            JT_EMP_ID = NULL,
+                            JT_EMP_ID = :work_with_id,
                             CHG_ON = SYSDATE,
                             CHG_BY = :login_id
                         WHERE ID = :visit_id AND DAYPLAN_ID = :plan_id
@@ -481,11 +494,34 @@ final class DayPlanModel extends Model
                             'login_id' => $loginId,
                             'visit_id' => (int) $exists['ID'],
                             'plan_id' => $planId,
+                            'work_with_id' => $workWithIds[0] ?? null,
                         ]);
+                }
+                $this->execute(
+                    'DELETE FROM SFM_DAY_PLANS_JTEMP WHERE DAYPLAN_ID = :plan_id AND CUST_ID = :customer_id',
+                    ['plan_id' => $planId, 'customer_id' => $customerId]
+                );
+                foreach ($workWithIds as $workWithId) {
+                    $this->execute(<<<'SQL'
+                        INSERT INTO SFM_DAY_PLANS_JTEMP (
+                            ID, DAYPLAN_ID, EMP_ID, DAY_DATE, CUST_ID, JT_EMP_ID
+                        ) VALUES (
+                            NULL, :plan_id, :employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'),
+                            :customer_id, :work_with_id
+                        )
+                        SQL,
+                        [
+                            'plan_id' => $planId,
+                            'employee_id' => $employeeId,
+                            'day_date' => $date,
+                            'customer_id' => $customerId,
+                            'work_with_id' => $workWithId,
+                        ]
+                    );
                 }
             }
 
-            return ['day_plan_id' => $planId, 'customer_ids' => $customerIds];
+            return ['day_plan_id' => $planId, 'customer_ids' => $customerIds, 'work_with_ids' => $workWithIds];
         });
     }
 

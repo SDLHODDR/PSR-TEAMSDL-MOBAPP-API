@@ -10,11 +10,8 @@ use SDL\Framework\Model;
 
 final class GpsLocationEventModel extends Model
 {
-    private const EVENT_TYPES = [
-        'login', 'manual_refresh', 'visit', 'scheduled', 'logout',
-        'verification', 'pob_sob', 'field_work', 'non_field_work',
-        'day_plan_view', 'day_plan_checklist',
-    ];
+    private const EVENT_CODES = ['L', 'P', 'O'];
+    private const DEFAULT_INTERVAL_MINUTES = 30;
 
     public function __construct(Database $db)
     {
@@ -23,218 +20,224 @@ final class GpsLocationEventModel extends Model
 
     public function save(int $employeeId, array $input): array
     {
-        $eventType = strtolower(trim((string) ($input['event_type'] ?? '')));
-        if (!in_array($eventType, self::EVENT_TYPES, true)) {
-            throw new InvalidArgumentException('event_type is not supported.');
-        }
-
         $latitude = $this->coordinate($input['latitude'] ?? null, 'latitude', -90, 90);
         $longitude = $this->coordinate($input['longitude'] ?? null, 'longitude', -180, 180);
-        $accuracy = $this->optionalNumber($input['accuracy_meters'] ?? null, 'accuracy_meters', 0, 100000);
         $deviceId = trim((string) ($input['device_id'] ?? ''));
-        if (strlen($deviceId) > 255) throw new InvalidArgumentException('device_id must be no longer than 255 characters.');
-
-        $customerId = $this->positiveId($input['customer_id'] ?? null, 'customer_id');
-        if (in_array($eventType, ['visit', 'verification', 'pob_sob'], true) && $customerId === null) {
-            throw new InvalidArgumentException('customer_id is required for this event_type.');
-        }
-
+        if (strlen($deviceId) > 50) throw new InvalidArgumentException('device_id must be no longer than 50 characters.');
+        $eventCode = $this->eventCode($input['event_type'] ?? null);
+        $employeeCode = trim((string) ($input['employee_code'] ?? ''));
         $requestId = $this->positiveId($input['request_id'] ?? null, 'request_id');
-        if ($requestId !== null && $eventType !== 'manual_refresh') {
-            throw new InvalidArgumentException('request_id is only supported for manual_refresh.');
-        }
+        $syncInterval = $this->positiveId($input['sync_interval_minutes'] ?? null, 'sync_interval_minutes');
 
-        if ($requestId !== null) {
-            $this->completeRefresh($requestId, $employeeId, $latitude, $longitude, $accuracy);
+        if ($eventCode === 'O' && $requestId !== null) {
+            $this->completeOnDemand($requestId, $employeeId, $latitude, $longitude, $deviceId);
         } else {
-            $this->saveEvent($employeeId, $eventType, $latitude, $longitude, $customerId, $accuracy, $deviceId);
+            $this->saveLog($employeeId, $employeeCode, $eventCode, $latitude, $longitude, $deviceId);
         }
 
         return [
             'employee_id' => (string) $employeeId,
-            'location_date' => (new \DateTimeImmutable('today'))->format('Y-m-d'),
-            'event_type' => $eventType,
+            'event_type' => $this->eventName($eventCode),
+            'event_code' => $eventCode,
             'latitude' => $latitude,
             'longitude' => $longitude,
-            'customer_id' => $customerId,
-            'recorded_at' => (new \DateTimeImmutable())->format(DATE_ATOM),
+            'sync_interval_minutes' => $syncInterval ?? $this->syncIntervalMinutes(),
+            'recorded_at' => date(DATE_ATOM),
         ];
     }
 
-    private function saveEvent(
-        int $employeeId,
-        string $eventType,
-        float $latitude,
-        float $longitude,
-        ?int $customerId,
-        ?float $accuracy,
-        string $deviceId,
-    ): void {
-        $this->transaction(function () use ($employeeId, $eventType, $latitude, $longitude, $customerId, $accuracy, $deviceId): void {
+    private function saveLog(int $employeeId, string $employeeCode, string $eventCode, float $latitude, float $longitude, string $deviceId): void
+    {
+        $this->transaction(function () use ($employeeId, $employeeCode, $eventCode, $latitude, $longitude, $deviceId): void {
             $this->execute(<<<'SQL'
-                INSERT INTO gps_location_events (
-                    employee_id, location_date, event_type, latitude, longitude,
-                    login_at, customer_id, visited_at, accuracy_meters, device_id, created_at
-                ) VALUES (
-                    :employee_id, TRUNC(SYSDATE), :event_type, :latitude, :longitude,
-                    CASE WHEN :login_event = 1 THEN SYSDATE ELSE NULL END,
-                    :customer_id,
-                    CASE WHEN :visit_event = 1 THEN SYSDATE ELSE NULL END,
-                    :accuracy_meters, :device_id, SYSDATE
-                )
+                INSERT INTO SFM_EMP_GEO_LOGS (device_id, emp_id, emp_code, ason_date, event_type, latitude, longitude)
+                VALUES (:device_id, :employee_id, :employee_code, SYSDATE, :event_code, :latitude, :longitude)
                 SQL, [
+                    'device_id' => $deviceId === '' ? null : $deviceId,
                     'employee_id' => $employeeId,
-                    'event_type' => $eventType,
+                    'employee_code' => $employeeCode === '' ? null : $employeeCode,
+                    'event_code' => $eventCode,
                     'latitude' => $latitude,
                     'longitude' => $longitude,
-                    'login_event' => $eventType === 'login' ? 1 : 0,
-                    'customer_id' => $customerId,
-                    'visit_event' => $eventType === 'visit' ? 1 : 0,
-                    'accuracy_meters' => $accuracy,
-                    'device_id' => $deviceId === '' ? null : $deviceId,
                 ]);
         });
     }
 
-    private function completeRefresh(
-        int $requestId,
-        int $employeeId,
-        float $latitude,
-        float $longitude,
-        ?float $accuracy,
-    ): void {
-        $this->transaction(function () use ($requestId, $employeeId, $latitude, $longitude, $accuracy): void {
+    private function completeOnDemand(int $requestId, int $employeeId, float $latitude, float $longitude, string $deviceId): void
+    {
+        $this->transaction(function () use ($requestId, $employeeId, $latitude, $longitude, $deviceId): void {
             $updated = $this->execute(<<<'SQL'
-                UPDATE gps_location_events
-                SET latitude = :latitude, longitude = :longitude,
-                    accuracy_meters = :accuracy_meters, created_at = SYSDATE
-                WHERE id = :request_id
-                  AND employee_id = :employee_id
-                  AND location_date = TRUNC(SYSDATE)
-                  AND event_type = 'manual_refresh'
+                UPDATE SFM_EMP_GEO_LOGS
+                SET latitude = :latitude, longitude = :longitude, device_id = :device_id
+                WHERE id = :request_id AND emp_id = :employee_id AND event_type = 'O'
                   AND latitude IS NULL
                   AND longitude IS NULL
                 SQL, [
                     'latitude' => $latitude,
                     'longitude' => $longitude,
-                    'accuracy_meters' => $accuracy,
+                    'device_id' => $deviceId === '' ? null : $deviceId,
                     'request_id' => $requestId,
                     'employee_id' => $employeeId,
                 ]);
-            if ($updated !== 1) {
-                throw new InvalidArgumentException('The GPS refresh request is no longer pending.');
-            }
+            if ($updated !== 1) throw new InvalidArgumentException('The GPS location request is no longer pending.');
         });
     }
 
-    /** Uses the same table as a lightweight request queue; coordinates remain null until the PSR responds. */
-    public function requestRefresh(int $employeeId, int $managerId): array
+    public function requestRefresh(string $employeeCode, int $managerId): array
     {
-        $requestId = $this->transaction(function () use ($employeeId, $managerId): string {
+        $employee = $this->resolveEmployee($employeeCode);
+        if ($employee === null || empty($employee['ID'])) {
+            throw new InvalidArgumentException('The employee code was not found.');
+        }
+        $employeeId = (int) $employee['ID'];
+        $employeeCode = trim((string) $employee['EMP_CODE']);
+
+        $requestId = $this->transaction(function () use ($employeeId, $employeeCode, $managerId): string {
             return $this->executeReturning(<<<'SQL'
-                INSERT INTO gps_location_events (
-                    employee_id, location_date, event_type,
-                    latitude, longitude, device_id, created_at
-                ) VALUES (
-                    :employee_id, TRUNC(SYSDATE), 'manual_refresh',
-                    NULL, NULL, :device_id, SYSDATE
-                )
+                INSERT INTO SFM_EMP_GEO_LOGS (device_id, emp_id, emp_code, ason_date, event_type, latitude, longitude)
+                VALUES (:device_id, :employee_id, :employee_code, SYSDATE, 'O', NULL, NULL)
                 RETURNING id INTO :return_id
                 SQL, [
                     'employee_id' => $employeeId,
+                    'employee_code' => $employeeCode,
                     'device_id' => 'manager:' . $managerId,
                 ], ':return_id');
         });
 
         return [
             'request_id' => (int) $requestId,
-            'employee_id' => (string) $employeeId,
-            'event_type' => 'manual_refresh',
+            'employee_id' => $employeeCode,
+            'employee_code' => $employeeCode,
+            'event_type' => 'on_demand',
+            'event_code' => 'O',
             'status' => 'pending',
         ];
     }
 
-    /** The PSR app polls this endpoint; a push provider is not required. */
     public function pendingRefreshRequests(int $employeeId): array
     {
         $rows = $this->fetchAll(<<<'SQL'
-            SELECT r.id, r.employee_id,
-                   TO_CHAR(r.created_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS requested_at
-            FROM gps_location_events r
-            WHERE r.employee_id = :employee_id
-              AND r.location_date = TRUNC(SYSDATE)
-              AND r.event_type = 'manual_refresh'
+            SELECT r.id, r.emp_id,
+                   TO_CHAR(r.ason_date, 'YYYY-MM-DD"T"HH24:MI:SS') AS requested_at
+            FROM SFM_EMP_GEO_LOGS r
+            WHERE r.emp_id = :employee_id AND r.event_type = 'O'
               AND r.latitude IS NULL
               AND r.longitude IS NULL
-            ORDER BY r.created_at ASC, r.id ASC
-            SQL, ['employee_id' => $employeeId]);
+            ORDER BY r.ason_date ASC, r.id ASC
+            SQL, ['employee_id' => $employeeId, 'selected_date' => $selectedDate]);
 
         return ['requests' => array_map(static fn (array $row): array => [
             'request_id' => (int) $row['ID'],
-            'employee_id' => (string) $row['EMPLOYEE_ID'],
+            'employee_id' => (string) $row['EMP_ID'],
             'requested_at' => $row['REQUESTED_AT'],
         ], $rows)];
     }
 
-    public function todayOverview(int $employeeId): array
+    public function overview(string $employeeCode, ?string $date = null): array
     {
+        $employee = $this->resolveEmployee($employeeCode);
+        if ($employee === null || empty($employee['ID'])) {
+            throw new InvalidArgumentException('The employee code was not found.');
+        }
+        $employeeId = (int) $employee['ID'];
+        $employeeCode = trim((string) $employee['EMP_CODE']);
+        $selectedDate = $date ?? date('Y-m-d');
         $rows = $this->fetchAll(<<<'SQL'
-            SELECT id, employee_id,
-                   TO_CHAR(location_date, 'YYYY-MM-DD') AS location_date,
-                   event_type, latitude, longitude,
-                   TO_CHAR(login_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS login_at,
-                   customer_id,
-                   TO_CHAR(visited_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS visited_at,
-                   accuracy_meters, device_id,
-                   TO_CHAR(created_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS created_at
-            FROM gps_location_events
-            WHERE employee_id = :employee_id
-              AND location_date = TRUNC(SYSDATE)
-              AND latitude IS NOT NULL
-              AND longitude IS NOT NULL
-            ORDER BY created_at ASC, id ASC
+            SELECT id, emp_id, emp_code, event_type, latitude, longitude, device_id,
+                   TO_CHAR(ason_date, 'YYYY-MM-DD"T"HH24:MI:SS') AS captured_at
+            FROM SFM_EMP_GEO_LOGS
+            WHERE emp_id = :employee_id
+              AND TRUNC(ason_date) = TO_DATE(:selected_date, 'YYYY-MM-DD')
+              AND latitude IS NOT NULL AND longitude IS NOT NULL
+            ORDER BY ason_date ASC, id ASC
             SQL, ['employee_id' => $employeeId]);
 
         $events = array_map(fn (array $row): array => $this->mapRow($row), $rows);
         $latest = $events === [] ? null : $events[count($events) - 1];
-        $login = null;
-        $visits = [];
-        foreach ($events as $event) {
-            if ($event['event_type'] === 'login' && $login === null) $login = $event;
-            if ($event['customer_id'] !== null) $visits[] = $event;
-        }
+        $login = $this->firstEvent($events, 'login');
+        $periodic = array_values(array_filter($events, static fn (array $event): bool => $event['event_code'] === 'P'));
+        $onDemand = array_values(array_filter($events, static fn (array $event): bool => $event['event_code'] === 'O'));
 
         return [
-            'employee' => ['employee_id' => (string) $employeeId],
+            'employee' => ['employee_id' => $employeeCode, 'employee_code' => $employeeCode],
+            'date' => $selectedDate,
             'login_location' => $login,
             'latest_location' => $latest,
             'events' => $events,
-            'visits' => $visits,
+            'periodic_locations' => $periodic,
+            'on_demand_locations' => $onDemand,
             'path' => array_map(static fn (array $event): array => [
                 'latitude' => $event['latitude'],
                 'longitude' => $event['longitude'],
                 'event_type' => $event['event_type'],
-                'captured_at' => $event['created_at'],
+                'captured_at' => $event['captured_at'],
             ], $events),
         ];
+    }
+
+    private function resolveEmployee(string $identifier): ?array
+    {
+        return $this->fetchOne(<<<'SQL'
+            SELECT ID, EMP_CODE
+            FROM (
+                SELECT ID, EMP_CODE
+                FROM SFM_EMPLOYEE_INFO
+                WHERE STATUS = 'A'
+                  AND (EMP_CODE = :identifier OR TO_CHAR(ID) = :identifier)
+            )
+            WHERE ROWNUM = 1
+            SQL, ['identifier' => $identifier]);
     }
 
     private function mapRow(array $row): array
     {
         return [
             'id' => (int) $row['ID'],
-            'employee_id' => (string) $row['EMPLOYEE_ID'],
-            'location_date' => (string) $row['LOCATION_DATE'],
-            'event_type' => (string) $row['EVENT_TYPE'],
+            'employee_id' => (string) $row['EMP_ID'],
+            'employee_code' => $row['EMP_CODE'] ?? null,
+            'event_code' => (string) $row['EVENT_TYPE'],
+            'event_type' => $this->eventName((string) $row['EVENT_TYPE']),
             'latitude' => $row['LATITUDE'] === null ? null : (float) $row['LATITUDE'],
             'longitude' => $row['LONGITUDE'] === null ? null : (float) $row['LONGITUDE'],
-            'login_at' => $row['LOGIN_AT'] ?? null,
-            'customer_id' => $row['CUSTOMER_ID'] === null ? null : (int) $row['CUSTOMER_ID'],
-            'visited_at' => $row['VISITED_AT'] ?? null,
-            'accuracy_meters' => $row['ACCURACY_METERS'] === null ? null : (float) $row['ACCURACY_METERS'],
             'device_id' => $row['DEVICE_ID'] ?? null,
-            'created_at' => $row['CREATED_AT'] ?? null,
+            'captured_at' => $row['CAPTURED_AT'] ?? null,
         ];
+    }
+
+    public function syncIntervalMinutes(): int
+    {
+        $row = $this->fetchOne("SELECT SYS_VAL FROM SFM_SYS_PARAM WHERE SYS_LBL = 'geo_log' AND ROWNUM = 1");
+        $value = (int) ($row['SYS_VAL'] ?? self::DEFAULT_INTERVAL_MINUTES);
+        return $value > 0 && $value <= 1440 ? $value : self::DEFAULT_INTERVAL_MINUTES;
+    }
+
+    private function eventCode(mixed $value): string
+    {
+        $value = strtoupper(trim((string) $value));
+        $code = match ($value) {
+            'LOGIN', 'L' => 'L',
+            'PERIODIC', 'P' => 'P',
+            'ON_DEMAND', 'MANUAL_REFRESH', 'O' => 'O',
+            default => '',
+        };
+        if (!in_array($code, self::EVENT_CODES, true)) throw new InvalidArgumentException('event_type must be login, periodic, or on_demand.');
+        return $code;
+    }
+
+    private function eventName(string $code): string
+    {
+        return match ($code) {
+            'L' => 'login',
+            'P' => 'periodic',
+            'O' => 'on_demand',
+            default => 'unknown',
+        };
+    }
+
+    private function firstEvent(array $events, string $eventType): ?array
+    {
+        foreach ($events as $event) if ($event['event_type'] === $eventType) return $event;
+        return null;
     }
 
     private function coordinate(mixed $value, string $name, float $min, float $max): float
@@ -245,12 +248,6 @@ final class GpsLocationEventModel extends Model
         $number = (float) $value;
         if ($number < $min || $number > $max) throw new InvalidArgumentException($name . ' is outside the valid range.');
         return $number;
-    }
-
-    private function optionalNumber(mixed $value, string $name, float $min, float $max): ?float
-    {
-        if ($value === null || $value === '') return null;
-        return $this->coordinate($value, $name, $min, $max);
     }
 
     private function positiveId(mixed $value, string $name): ?int

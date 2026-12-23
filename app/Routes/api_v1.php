@@ -18,6 +18,7 @@ use App\Controllers\PobSobController;
 use App\Controllers\PriceListController;
 use App\Controllers\ReportsController;
 use App\Controllers\RouteController;
+use App\Controllers\SmsTestController;
 use App\Controllers\TourPlanController;
 use App\Middleware\AuthenticationMiddleware;
 use App\Middleware\EmployeeAccessMiddleware;
@@ -35,6 +36,7 @@ $router->post('/api/v1/auth/logout', [AuthController::class, 'logout'], [new Aut
 $router->get('/api/v1/auth/me', [AuthController::class, 'me'], [new AuthenticationMiddleware()]);
 $router->post('/api/v1/gps/location-events', [GpsLocationEventController::class, 'store'], [new AuthenticationMiddleware()]);
 $router->get('/api/v1/gps/employees/{employeeId}/overview', [GpsLocationEventController::class, 'overview'], [new AuthenticationMiddleware()]);
+$router->get('/api/v1/gps/config', [GpsLocationEventController::class, 'config'], [new AuthenticationMiddleware()]);
 $router->post('/api/v1/gps/location-requests', [GpsLocationEventController::class, 'requestRefresh'], [new AuthenticationMiddleware()]);
 $router->get('/api/v1/gps/location-requests', [GpsLocationEventController::class, 'pendingRequests'], [new AuthenticationMiddleware()]);
 
@@ -43,15 +45,23 @@ $businessMiddleware = [new AuthenticationMiddleware(), new EmployeeAccessMiddlew
 $router->get('/api/v1/dashboard', [DashboardController::class, 'index'], $businessMiddleware);
 $router->get('/api/v1/leaderboard', [LeaderboardController::class, 'index'], $businessMiddleware);
 $router->get('/api/v1/expenses', [ExpensesController::class, 'index'], $businessMiddleware);
+$router->post('/api/v1/expenses', [ExpensesController::class, 'save'], $businessMiddleware);
+$router->post('/api/v1/expenses/monthly-authorization', [ExpensesController::class, 'sendMonthlyAuthorization'], $businessMiddleware);
 $router->get('/api/v1/leaves', [LeaveController::class, 'index'], $businessMiddleware);
 $router->get('/api/v1/leaves/options', [LeaveController::class, 'options'], $businessMiddleware);
 $router->post('/api/v1/leaves', [LeaveController::class, 'save'], $businessMiddleware);
 $router->get('/api/v1/reports/monthly', [ReportsController::class, 'monthly'], $businessMiddleware);
 $router->get('/api/v1/reports/daily', [ReportsController::class, 'daily'], $businessMiddleware);
 $router->get('/api/v1/pob-sob', [PobSobController::class, 'index'], $businessMiddleware);
+$router->get('/api/v1/campaigns/access', [AspCampaignController::class, 'access'], $businessMiddleware);
 $router->get('/api/v1/asp-campaign', [AspCampaignController::class, 'index'], $businessMiddleware);
+$router->get('/api/v1/asp-campaign/orders/{orderId}', [AspCampaignController::class, 'order'], $businessMiddleware);
 $router->get('/api/v1/asp-campaign/options', [AspCampaignController::class, 'options'], $businessMiddleware);
 $router->post('/api/v1/asp-campaign/orders', [AspCampaignController::class, 'save'], $businessMiddleware);
+$router->get('/api/v1/ovd-campaign', [AspCampaignController::class, 'ovdIndex'], $businessMiddleware);
+$router->get('/api/v1/ovd-campaign/orders/{orderId}', [AspCampaignController::class, 'ovdOrder'], $businessMiddleware);
+$router->get('/api/v1/ovd-campaign/options', [AspCampaignController::class, 'ovdOptions'], $businessMiddleware);
+$router->post('/api/v1/ovd-campaign/orders', [AspCampaignController::class, 'ovdSave'], $businessMiddleware);
 $router->get('/api/v1/pob-sob/options', [PobSobController::class, 'options'], $businessMiddleware);
 $router->get('/api/v1/pob-sob/orders/{orderId}', [PobSobController::class, 'order'], $businessMiddleware);
 $router->post('/api/v1/pob-sob/orders', [PobSobController::class, 'save'], $businessMiddleware);
@@ -83,6 +93,7 @@ $router->get('/api/v1/routes/{routeId}/customers/{customerId}', [RouteController
 $router->put('/api/v1/routes/{routeId}/customers/{customerId}', [RouteController::class, 'updateCustomer'], $businessMiddleware);
 $router->post('/api/v1/routes/{routeId}/customers/{customerId}/consent/otp', [RouteController::class, 'requestConsentOtp'], $businessMiddleware);
 $router->post('/api/v1/routes/{routeId}/customers/{customerId}/consent/verify', [RouteController::class, 'verifyConsentOtp'], $businessMiddleware);
+$router->post('/api/v1/test/sms', [SmsTestController::class, 'send'], $businessMiddleware);
 $router->get('/api/v1/examples', [ExampleController::class, 'index']);
 $router->get('/api/v1/examples/{id}', [ExampleController::class, 'show']);
 $router->post('/api/v1/examples', [ExampleController::class, 'echoJson']);

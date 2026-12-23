@@ -78,7 +78,7 @@ final class AuthController extends Controller
             $db = Database::fromEnvironment();
             $employee = (new EmployeeAuthModel($db))->findEmployeeContextById($employeeId);
         } catch (Throwable $exception) {
-            error_log('[SDL PSR API] Employee context lookup failed: ' . get_class($exception));
+            error_log('[SDL PSR API] Employee context lookup failed: ' . get_class($exception) . ': ' . $exception->getMessage());
             return $this->failure('Employee context is temporarily unavailable.', 503, 'employee_context_unavailable');
         }
         if ($employee === null) return $this->failure('Authenticated employee profile was not found.', 404, 'employee_not_found');

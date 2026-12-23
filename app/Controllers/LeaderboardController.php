@@ -23,11 +23,12 @@ final class LeaderboardController extends Controller
         $scope = strtolower((string) ($request->query()['scope'] ?? 'geo'));
         if (!in_array($scope, ['geo', 'division', 'hq'], true)) return $this->failure('scope must be geo, division, or hq.', 422, 'validation_failed');
         $period = strtolower((string) ($request->query()['period'] ?? 'yearly'));
-        if (!in_array($period, ['monthly', 'quarterly', 'yearly'], true)) return $this->failure('period must be monthly, quarterly, or yearly.', 422, 'validation_failed');
+        if (!in_array($period, ['monthly', 'quarterly', 'cycle', 'yearly'], true)) return $this->failure('period must be monthly, quarterly, cycle, or yearly.', 422, 'validation_failed');
         $periodValue = trim((string) ($request->query()['period_value'] ?? ''));
         $validPeriodValue = match ($period) {
             'monthly' => preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $periodValue) === 1,
             'quarterly' => preg_match('/^\d{4}-Q[1-4]$/', strtoupper($periodValue)) === 1,
+            'cycle' => preg_match('/^\d{4}-C[1-6]$/', strtoupper($periodValue)) === 1,
             default => preg_match('/^\d{4}$/', $periodValue) === 1,
         };
         if (!$validPeriodValue) return $this->failure('period_value is invalid for the selected period.', 422, 'validation_failed');

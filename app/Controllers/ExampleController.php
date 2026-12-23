@@ -15,6 +15,7 @@ final class ExampleController extends Controller
         return $this->success([
             ['id' => 1, 'name' => 'Example PSR'],
             ['id' => 2, 'name' => 'Example Product'],
+            ['id' => 3, 'name' => 'Product 3'],
         ], 'Example records returned');
     }
 

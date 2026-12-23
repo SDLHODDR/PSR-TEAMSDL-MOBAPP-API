@@ -10,6 +10,16 @@ final class SmsGatewayService
 {
     public function sendConsentOtp(string $mobile, string $otp): void
     {
+        $this->send($mobile, "Namaste, please share OTP {$otp} to our field staff as consent to register your name on our portal - teamSDL");
+    }
+
+    public function sendTestSms(string $mobile, string $otp): array
+    {
+        return $this->send($mobile, "Your One Time Verification Code is {$otp}");
+    }
+
+    private function send(string $mobile, string $message): array
+    {
         $endpoint = $this->requiredConfig('SMS_GATEWAY_URL');
         if (strtolower((string) parse_url($endpoint, PHP_URL_SCHEME)) !== 'https') {
             throw new RuntimeException('SMS_GATEWAY_URL must use HTTPS.');
@@ -20,7 +30,7 @@ final class SmsGatewayService
             'pwd' => $this->requiredConfig('SMS_GATEWAY_PASSWORD'),
             'sender' => $this->requiredConfig('SMS_GATEWAY_SENDER'),
             'mobile' => trim($mobile),
-            'msg' => "Namaste, please share OTP {$otp} to our field staff as consent to register your name on our portal - teamSDL",
+            'msg' => $message,
             'mt' => '0',
             'tempId' => $this->requiredConfig('SMS_GATEWAY_CONSENT_TEMPLATE_ID'),
         ], '', '&', PHP_QUERY_RFC3986);
@@ -58,8 +68,9 @@ final class SmsGatewayService
 
             $response = trim($response);
             if ($response === '' || preg_match('/\b(error|fail(?:ed|ure)?|invalid|unauthorized|rejected)\b/i', $response)) {
-                throw new RuntimeException('The SMS gateway rejected the consent OTP request.');
+                throw new RuntimeException('The SMS gateway rejected the SMS request.');
             }
+            return ['http_status' => $status, 'gateway_response' => mb_substr($response, 0, 500)];
         } finally {
             curl_close($handle);
         }
