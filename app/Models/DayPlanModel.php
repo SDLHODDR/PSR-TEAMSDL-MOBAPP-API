@@ -124,14 +124,35 @@ final class DayPlanModel extends Model
         if ($plan === null) {
             return null;
         }
-        $this->assertEditable($plan);
-
         $rows = $this->fetchAll(<<<'SQL'
             SELECT d.CUST_ID AS CUSTOMER_ID,
                    INITCAP(c.CUST_NAME) AS CUSTOMER_NAME,
                    ct.CTYP_DESC AS CUSTOMER_TYPE,
                    ct.OB_TYPE AS ORDER_TYPE,
                    get_custid_custtypeid(d.CUST_ID, r.HQ_ID, r.DIVSN_ID) AS CUSTOMER_TYPE_ID,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM SFM_DAY_PLANS_PRDDECR a
+                       WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                   ) THEN 1 ELSE 0 END AS DETAILING_COMPLETED,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM SFM_DAY_PLANS_PRDSMPL a
+                       WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                   ) THEN 1 ELSE 0 END AS SAMPLE_COMPLETED,
+                   CASE WHEN (
+                       (ct.OB_TYPE = 'S' AND EXISTS (
+                           SELECT 1 FROM SFM_DAY_PLANS_CUSTSOB a
+                           WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                       )) OR
+                       (NVL(ct.OB_TYPE, 'P') <> 'S' AND EXISTS (
+                           SELECT 1 FROM SFM_DAY_PLANS_CUSTPOB a
+                           WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                       ))
+                   ) THEN 1 ELSE 0 END AS POB_COMPLETED,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM SFM_DAY_PLANS_PRDAVLB a
+                       WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                         AND a.EFFEC_TO IS NULL
+                   ) THEN 1 ELSE 0 END AS AVAILABILITY_COMPLETED,
                    CASE WHEN v.ID IS NULL THEN 0 ELSE 1 END AS SELECTED
             FROM SFM_ROUTE_PLANS r
             INNER JOIN SFM_ROUTE_PLANS_DET d ON d.ROUTE_ID = r.ID
@@ -173,6 +194,12 @@ final class DayPlanModel extends Model
                 'customer_type_id' => $row['CUSTOMER_TYPE_ID'] === null
                     ? null
                     : (int) $row['CUSTOMER_TYPE_ID'],
+                'activity_status' => [
+                    'detailing' => (int) $row['DETAILING_COMPLETED'] === 1,
+                    'sample' => (int) $row['SAMPLE_COMPLETED'] === 1,
+                    'pob' => (int) $row['POB_COMPLETED'] === 1,
+                    'availability' => (int) $row['AVAILABILITY_COMPLETED'] === 1,
+                ],
                 'selected' => (int) $row['SELECTED'] === 1,
             ], $rows),
         ];
@@ -237,12 +264,15 @@ final class DayPlanModel extends Model
             } else {
                 $division = $this->fetchOne(<<<'SQL'
                     SELECT DIVSN_ID
-                    FROM SFM_EMP_DIVISIONS
-                    WHERE EMP_ID = :employee_id
-                      AND TO_DATE(:day_date, 'YYYY-MM-DD') BETWEEN TRUNC(EFFEC_FROM)
-                          AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
-                    ORDER BY EFFEC_FROM DESC
-                    FETCH FIRST 1 ROWS ONLY
+                    FROM (
+                        SELECT DIVSN_ID
+                        FROM SFM_EMP_DIVISIONS
+                        WHERE EMP_ID = :employee_id
+                          AND TO_DATE(:day_date, 'YYYY-MM-DD') BETWEEN TRUNC(EFFEC_FROM)
+                              AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
+                        ORDER BY EFFEC_FROM DESC
+                    )
+                    WHERE ROWNUM = 1
                     SQL, ['employee_id' => $employeeId, 'day_date' => $date]);
                 if ($division === null) {
                     throw new InvalidArgumentException('No active division is configured for this date.');
@@ -256,8 +286,8 @@ final class DayPlanModel extends Model
                         AUTH_ON, CHG_ON, CHG_BY, DIVSN_ID, APP_DP
                     ) VALUES (
                         NULL, :employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'),
-                        :town_id, :remarks, 0, 0, 'C', NULL, NULL, NULL, NULL,
-                        NULL, 0, 0, 0, 0, 0, 'N', NULL, NULL, SYSDATE,
+                        :town_id, :remarks, 0, 0, 'C', NULL, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 'N', NULL, NULL, SYSDATE,
                         :login_id, :division_id, 'M'
                     )
                     RETURNING ID INTO :return_id
@@ -277,6 +307,17 @@ final class DayPlanModel extends Model
             }
             return ['day_plan' => $this->mapPlan($plan)];
         });
+    }
+
+    public function openRequests(int $employeeId): array
+    {
+        return $this->fetchAll(<<<'SQL'
+            SELECT ID, TO_CHAR(DAY_DATE, 'YYYY-MM-DD') AS DAY_DATE,
+                   REMARK, STATUS, DP_FILL_STATUS, CHG_ON
+            FROM SFM_DAY_PLANS_OPEN
+            WHERE EMP_ID = :employee_id
+            ORDER BY DAY_DATE DESC, ID DESC
+            SQL, ['employee_id' => $employeeId]);
     }
 
     public function saveOpenRequest(int $employeeId, string $loginId, array $input): array
@@ -419,7 +460,7 @@ final class DayPlanModel extends Model
               AND HQ_ID = get_empid_hqid(:employee_id, TO_DATE(:day_date, 'YYYY-MM-DD'))
               AND DIVSN_ID = :division_id
               AND STATUS = 'A'
-            FETCH FIRST 1 ROWS ONLY
+              AND ROWNUM = 1
             SQL, [
                 'route_id' => $routeId,
                 'employee_id' => $employeeId,
@@ -905,9 +946,6 @@ final class DayPlanModel extends Model
             if ($plan === null) {
                 throw new InvalidArgumentException('The day plan was not found.');
             }
-            if ($plan['STATUS'] === 'T') {
-                return ['day_plan_id' => $planId, 'status' => 'T'];
-            }
             $this->assertEditable($plan);
 
             $counts = $this->fetchOne(<<<'SQL'
@@ -922,12 +960,15 @@ final class DayPlanModel extends Model
 
             $manager = $this->fetchOne(<<<'SQL'
                 SELECT MANAGER_ID
-                FROM SFM_EMP_MGR
-                WHERE EMP_ID = :employee_id
-                  AND TRUNC(SYSDATE) BETWEEN TRUNC(EFFEC_FROM)
-                      AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
-                ORDER BY EFFEC_FROM DESC
-                FETCH FIRST 1 ROWS ONLY
+                FROM (
+                    SELECT MANAGER_ID
+                    FROM SFM_EMP_MGR
+                    WHERE EMP_ID = :employee_id
+                      AND TRUNC(SYSDATE) BETWEEN TRUNC(EFFEC_FROM)
+                          AND NVL(TRUNC(EFFEC_TO), DATE '3000-01-01')
+                    ORDER BY EFFEC_FROM DESC
+                )
+                WHERE ROWNUM = 1
                 SQL, ['employee_id' => $employeeId]);
             if ($manager === null || empty($manager['MANAGER_ID'])) {
                 throw new InvalidArgumentException('No active manager is configured for this employee.');
@@ -955,7 +996,7 @@ final class DayPlanModel extends Model
                   AND TRAN_ID = :plan_id
                   AND EMP_ID = :employee_id
                   AND STATUS = 'O'
-                FETCH FIRST 1 ROWS ONLY
+                  AND ROWNUM = 1
                 SQL, ['plan_id' => $planId, 'employee_id' => $employeeId]);
             if ($taskExists === null) {
                 $dayLabel = (string) ($plan['DAY_DATE_LABEL'] ?? $plan['DAY_DATE_TEXT']);
@@ -984,7 +1025,30 @@ final class DayPlanModel extends Model
             SELECT d.CUST_ID AS CUSTOMER_ID, INITCAP(c.CUST_NAME) AS CUSTOMER_NAME,
                    d.ROUTE_ID, d.TOTAL_POB, d.REMARKS,
                    get_custid_custtypeid(d.CUST_ID, d.HQ_ID, p.DIVSN_ID) AS CUSTOMER_TYPE_ID,
-                   ct.CTYP_DESC AS CUSTOMER_TYPE, ct.OB_TYPE
+                   ct.CTYP_DESC AS CUSTOMER_TYPE, ct.OB_TYPE,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM SFM_DAY_PLANS_PRDDECR a
+                       WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                   ) THEN 1 ELSE 0 END AS DETAILING_COMPLETED,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM SFM_DAY_PLANS_PRDSMPL a
+                       WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                   ) THEN 1 ELSE 0 END AS SAMPLE_COMPLETED,
+                   CASE WHEN (
+                       (ct.OB_TYPE = 'S' AND EXISTS (
+                           SELECT 1 FROM SFM_DAY_PLANS_CUSTSOB a
+                           WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                       )) OR
+                       (NVL(ct.OB_TYPE, 'P') <> 'S' AND EXISTS (
+                           SELECT 1 FROM SFM_DAY_PLANS_CUSTPOB a
+                           WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                       ))
+                   ) THEN 1 ELSE 0 END AS POB_COMPLETED,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM SFM_DAY_PLANS_PRDAVLB a
+                       WHERE a.DAYPLAN_ID = :plan_id AND a.CUST_ID = d.CUST_ID
+                         AND a.EFFEC_TO IS NULL
+                   ) THEN 1 ELSE 0 END AS AVAILABILITY_COMPLETED
             FROM SFM_DAY_PLANS_DETAILS d
             INNER JOIN SFM_DAY_PLANS p ON p.ID = d.DAYPLAN_ID
             INNER JOIN SFM_CUSTOMER_INFO c ON c.ID = d.CUST_ID
@@ -1004,6 +1068,12 @@ final class DayPlanModel extends Model
             'order_type' => (string) ($row['OB_TYPE'] ?? ''),
             'total_pob' => (float) ($row['TOTAL_POB'] ?? 0),
             'remarks' => (string) ($row['REMARKS'] ?? ''),
+            'activity_status' => [
+                'detailing' => (int) $row['DETAILING_COMPLETED'] === 1,
+                'sample' => (int) $row['SAMPLE_COMPLETED'] === 1,
+                'pob' => (int) $row['POB_COMPLETED'] === 1,
+                'availability' => (int) $row['AVAILABILITY_COMPLETED'] === 1,
+            ],
         ], $rows);
     }
 
@@ -1064,14 +1134,14 @@ final class DayPlanModel extends Model
             'start_town_id' => $row['START_TOWN'] === null ? null : (int) $row['START_TOWN'],
             'remarks' => (string) ($row['REMARK'] ?? ''),
             'status' => (string) $row['STATUS'],
-            'can_edit' => !in_array((string) $row['STATUS'], ['A', 'T'], true),
+            'can_edit' => (string) $row['STATUS'] !== 'A',
         ];
     }
 
     private function assertEditable(array $plan): void
     {
-        if (in_array((string) $plan['STATUS'], ['A', 'T'], true)) {
-            throw new InvalidArgumentException('A submitted or confirmed day plan cannot be changed.');
+        if ((string) $plan['STATUS'] === 'A') {
+            throw new InvalidArgumentException('A confirmed day plan cannot be changed.');
         }
     }
 
@@ -1477,8 +1547,8 @@ final class DayPlanModel extends Model
                 WHERE i.ID = :product_id
                   AND i.STATUS = 'A'
                   AND i.ITEM_TYPE = '$itemType'
-                  $balanceFilter
-                FETCH FIRST 1 ROWS ONLY
+                 $balanceFilter
+                 AND ROWNUM = 1
                 SQL, $params);
         }
 
@@ -1493,10 +1563,10 @@ final class DayPlanModel extends Model
                 ON r.ITEM_ID = i.ID AND r.DIVSN_ID = d.DIVSN_ID
                AND TO_DATE(:day_date, 'YYYY-MM-DD') BETWEEN TRUNC(r.EFFEC_FROM)
                    AND NVL(TRUNC(r.EFFEC_TO), DATE '3000-01-01')
-            WHERE i.ID = :product_id
-              AND i.STATUS = 'A'
-              AND i.ITEM_TYPE = 'Sellable Product'
-            FETCH FIRST 1 ROWS ONLY
+             WHERE i.ID = :product_id
+               AND i.STATUS = 'A'
+               AND i.ITEM_TYPE = 'Sellable Product'
+               AND ROWNUM = 1
             SQL, [
                 'division_id' => $divisionId,
                 'day_date' => $date,

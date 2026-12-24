@@ -83,6 +83,7 @@ $router->delete('/api/v1/day-plans/{planId}/customers/{customerId}', [DayPlanCon
 $router->get('/api/v1/day-plans', [DayPlanController::class, 'index'], $businessMiddleware);
 $router->post('/api/v1/day-plans/draft', [DayPlanController::class, 'saveDraft'], $businessMiddleware);
 $router->post('/api/v1/day-plans/open-requests', [DayPlanController::class, 'saveOpenRequest'], $businessMiddleware);
+$router->get('/api/v1/day-plans/open-requests', [DayPlanController::class, 'openRequests'], $businessMiddleware);
 $router->post('/api/v1/day-plans/visits', [DayPlanController::class, 'addListedCustomers'], $businessMiddleware);
 $router->post('/api/v1/day-plans/unlisted-customers', [DayPlanController::class, 'addUnlistedCustomer'], $businessMiddleware);
 $router->post('/api/v1/day-plans/activities', [DayPlanController::class, 'saveCustomerActivity'], $businessMiddleware);

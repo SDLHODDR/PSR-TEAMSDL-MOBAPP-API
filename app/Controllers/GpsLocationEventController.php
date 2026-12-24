@@ -55,6 +55,8 @@ final class GpsLocationEventController extends Controller
 
         try {
             $data = (new GpsLocationEventModel(Database::fromEnvironment()))->overview($employeeCode, $date === '' ? null : $date);
+        } catch (InvalidArgumentException $exception) {
+            return $this->failure($exception->getMessage(), 422, 'validation_failed');
         } catch (Throwable $exception) {
             error_log('[SDL PSR API] GPS location overview failed: ' . get_class($exception) . ': ' . $exception->getMessage());
             return $this->failure('The GPS location overview is temporarily unavailable.', 503, 'gps_overview_unavailable');

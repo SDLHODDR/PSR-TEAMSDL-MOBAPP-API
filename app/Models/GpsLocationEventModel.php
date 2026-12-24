@@ -124,7 +124,7 @@ final class GpsLocationEventModel extends Model
               AND r.latitude IS NULL
               AND r.longitude IS NULL
             ORDER BY r.ason_date ASC, r.id ASC
-            SQL, ['employee_id' => $employeeId, 'selected_date' => $selectedDate]);
+            SQL, ['employee_id' => $employeeId]);
 
         return ['requests' => array_map(static fn (array $row): array => [
             'request_id' => (int) $row['ID'],
@@ -150,7 +150,10 @@ final class GpsLocationEventModel extends Model
               AND TRUNC(ason_date) = TO_DATE(:selected_date, 'YYYY-MM-DD')
               AND latitude IS NOT NULL AND longitude IS NOT NULL
             ORDER BY ason_date ASC, id ASC
-            SQL, ['employee_id' => $employeeId]);
+            SQL, [
+                'employee_id' => $employeeId,
+                'selected_date' => $selectedDate,
+            ]);
 
         $events = array_map(fn (array $row): array => $this->mapRow($row), $rows);
         $latest = $events === [] ? null : $events[count($events) - 1];
@@ -177,16 +180,44 @@ final class GpsLocationEventModel extends Model
 
     private function resolveEmployee(string $identifier): ?array
     {
-        return $this->fetchOne(<<<'SQL'
+        $normalizedIdentifier = ltrim($identifier, '0');
+        $normalizedIdentifier = $normalizedIdentifier === '' ? '0' : $normalizedIdentifier;
+        $employee = $this->fetchOne(<<<'SQL'
             SELECT ID, EMP_CODE
             FROM (
                 SELECT ID, EMP_CODE
                 FROM SFM_EMPLOYEE_INFO
                 WHERE STATUS = 'A'
-                  AND (EMP_CODE = :identifier OR TO_CHAR(ID) = :identifier)
+                  AND (
+                      EMP_CODE = :identifier
+                      OR TO_CHAR(ID) = :identifier
+                      OR LTRIM(EMP_CODE, '0') = :normalized_identifier
+                  )
             )
             WHERE ROWNUM = 1
-            SQL, ['identifier' => $identifier]);
+            SQL, [
+                'identifier' => $identifier,
+                'normalized_identifier' => $normalizedIdentifier,
+            ]);
+        if ($employee !== null) {
+            return $employee;
+        }
+
+        return $this->fetchOne(<<<'SQL'
+            SELECT ID, EMP_CODE
+            FROM (
+                SELECT emp_id AS ID, MAX(emp_code) AS EMP_CODE
+                FROM SFM_EMP_GEO_LOGS
+                WHERE emp_code = :identifier
+                   OR TO_CHAR(emp_id) = :identifier
+                   OR LTRIM(emp_code, '0') = :normalized_identifier
+                GROUP BY emp_id
+            )
+            WHERE ROWNUM = 1
+            SQL, [
+                'identifier' => $identifier,
+                'normalized_identifier' => $normalizedIdentifier,
+            ]);
     }
 
     private function mapRow(array $row): array

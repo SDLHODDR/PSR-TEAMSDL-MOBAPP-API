@@ -169,7 +169,7 @@ final class DayPlanController extends Controller
         } catch (InvalidArgumentException $exception) {
             return $this->failure($exception->getMessage(), 422, 'validation_failed');
         } catch (Throwable $exception) {
-            error_log('[SDL PSR API] Day-plan save failed: ' . get_class($exception));
+            error_log('[SDL PSR API] Day-plan save failed: ' . get_class($exception) . ': ' . $exception->getMessage());
             return $this->failure('The day plan could not be saved.', 503, 'day_plan_save_failed');
         }
         return $this->success($data, 'Day plan saved.', 201);
@@ -188,6 +188,18 @@ final class DayPlanController extends Controller
             return $this->failure('The delayed-reporting request could not be saved.', 503, 'open_request_save_failed');
         }
         return $this->success($data, 'Delayed-reporting request submitted.', 201);
+    }
+
+    public function openRequests(Request $request): Response
+    {
+        try {
+            $data = (new DayPlanModel(Database::fromEnvironment()))
+                ->openRequests($this->employeeId($request));
+        } catch (Throwable $exception) {
+            error_log('[SDL PSR API] Delayed-reporting history failed: ' . get_class($exception) . ': ' . $exception->getMessage());
+            return $this->failure('Delayed-reporting history is unavailable.', 503, 'open_requests_unavailable');
+        }
+        return $this->success($data, 'Delayed-reporting history returned.');
     }
 
     public function addListedCustomers(Request $request): Response
@@ -230,7 +242,7 @@ final class DayPlanController extends Controller
         } catch (InvalidArgumentException $exception) {
             return $this->failure($exception->getMessage(), 422, 'validation_failed');
         } catch (Throwable $exception) {
-            error_log('[SDL PSR API] Day-plan activity save failed: ' . get_class($exception));
+            error_log('[SDL PSR API] Day-plan activity save failed: ' . get_class($exception) . ': ' . $exception->getMessage());
             return $this->failure('Customer activity could not be saved.', 503, 'day_plan_activity_save_failed');
         }
         return $this->success($data, 'Customer activity saved.');
